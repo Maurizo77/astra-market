@@ -9,6 +9,7 @@ import streamlit as st
 
 from forecast import HORIZONS, Forecast, run_forecast
 from market_data import SYMBOLS, MarketDataError, fetch_daily, parse_csv
+from paper_view import account_view, private_mode, replay_view
 from visuals import forecast_panel, masthead, price_chart, price_heading
 
 
@@ -130,9 +131,25 @@ def show_results(result: Forecast, bars, horizon, dataset, provider):
 
 
 def main():
-    st.set_page_config(page_title="Astra Market · Forecasts", page_icon="📈", layout="wide")
+    st.set_page_config(page_title="Astra Market · Forecasts & paper trading", page_icon="📈", layout="wide")
     st.html(Path(__file__).with_name("style.css"))
     masthead()
+    pages = ["Forecasts", "Paper replay"]
+    if private_mode():
+        pages.insert(0, "Paper account")
+    page = st.segmented_control("Workspace", pages, default=pages[0], required=True,
+                                key="page", label_visibility="collapsed")
+    if page == "Paper account":
+        account_view()
+    elif page == "Paper replay":
+        replay_view(load_market)
+    else:
+        forecast_view()
+    st.caption("For research only. All trades and balances are simulated. "
+               "Astra Market cannot place real orders or access a wallet.")
+
+
+def forecast_view():
     with st.container(border=True, key="controls"):
         a, b, c, d = st.columns([1.2, 1.45, 1.12, .8], vertical_alignment="bottom")
         source = a.selectbox("Price source", ["Crypto markets", "Upload CSV", "Offline demo"])
@@ -172,10 +189,6 @@ def main():
     with right:
         forecast_panel(result, horizon, bars, usd, demo)
     show_results(result, bars, horizon, symbol if crypto else ("demo" if demo else "upload"), provider)
-    st.caption(
-        "For research only. Estimates can be wrong and future results can differ from past tests. "
-        "Astra Market does not connect to a wallet or place orders."
-    )
 
 
 if __name__ == "__main__":

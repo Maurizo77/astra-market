@@ -53,6 +53,28 @@ div[data-testid="stVerticalBlockBorderWrapper"], .st-key-prices, .st-key-record 
 .ast-stat {font-size:1.62rem; font-weight:630; letter-spacing:-.7px; margin:.1rem 0}
 .ast-kicker {color:#536a7b; font-size:.84rem; font-weight:520}
 .ast-foot {font-size:.82rem; color:#516c7e; line-height:1.55; margin:.35rem 0}
+.paper-header {
+    padding:1.22rem 1.45rem; border-radius:16px; color:#fff;
+    background:linear-gradient(108deg,#142e42,#154d58);
+}
+.paper-title {font-size:1.32rem; font-weight:650; letter-spacing:-.45px}
+.paper-tag {
+    padding:.32rem .65rem; font-size:.8rem; font-weight:600;
+    border:1px solid #509489; background:#164f52; color:#acffea; border-radius:8px;
+}
+.paper-header .ast-split {flex-wrap:wrap}
+.paper-line {font-size:.92rem; color:#d3e9ef; margin-top:.4rem}
+.paper-metric, .st-key-paperChart, .st-key-paperLog, .st-key-paperOptions, .st-key-paperTotals {
+    background:#fff; border-radius:16px;
+}
+.paper-metric {border:1px solid #dde5eb; padding:1.05rem 1.15rem}
+.paper-metric .negative {color:#af3b52}
+.paper-metric .positive {color:#10776a}
+.paper-row {
+    display:flex; justify-content:space-between; align-items:center; gap:.65rem;
+    padding:.53rem 0; border-bottom:1px solid #ecf1f4; color:#486578; font-size:.9rem;
+}
+.paper-row b {color:#183749; font-weight:600}
 @media (max-width: 760px) {
     [data-testid="stMain"] .block-container {padding: 2rem 1rem}
     .ast-brand .ast-meta {display:none}

@@ -13,7 +13,7 @@ def masthead() -> None:
       <div class="ast-lockup">
         <div>Astra <span>Market</span></div>
       </div>
-      <div class="ast-meta"><i></i> Research mode &nbsp; · &nbsp; No trade execution</div>
+      <div class="ast-meta"><i></i> Simulation only &nbsp; · &nbsp; No real money</div>
     </div>
     """)
 
