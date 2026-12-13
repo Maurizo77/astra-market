@@ -1,0 +1,22 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Astra Market on Streamlit",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "streamlit",
+            "cwd": "${workspaceFolder}",
+            "windows": {
+                "python": "${workspaceFolder}\\.venv\\Scripts\\python.exe"
+            },
+            "args": [
+                "run", "app.py",
+                "--server.address=127.0.0.1",
+                "--server.port=8517",
+                "--server.headless=false"
+            ],
+            "console": "integratedTerminal"
+        }
+    ]
+}
