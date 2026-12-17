@@ -53,6 +53,67 @@ class DashboardTests(unittest.TestCase):
         app.button[0].click().run()
         self.assertEqual(fetch.call_count, 3)
 
+    @patch("fx_rates.fetch_fx")
+    @patch("market_data.fetch_daily")
+    def test_forex_and_metals_are_forecasts_only(self, crypto, rates):
+        crypto.return_value = example_bars(), "Test data"
+        bars = example_bars()[["close"]]
+        today = pd.Timestamp.now("UTC").tz_localize(None).normalize()
+        bars.index = pd.bdate_range(end=today - pd.offsets.BDay(1), periods=len(bars), name="date")
+        bars.iloc[-1, 0] = 123.45678
+        rates.return_value = bars, "Frankfurter · daily reference rate"
+        app = self.app.run()
+
+        def html():
+            return " ".join(item.proto.body for item in app.get("html"))
+
+        app.selectbox[0].set_value("Forex pairs").run()
+        self.check_dashboard()
+        self.assertEqual(len(app.selectbox[1].options), 11)
+        self.assertIn("123.45678 USD", html())
+        self.assertEqual(app.selectbox[2].options, ["1 session", "3 sessions", "7 sessions"])
+        self.assertFalse(any(x.key == "view" for x in app.button_group))
+        app.selectbox[1].set_value("USD-NGN").run()
+        self.assertIn("123.46 NGN", html())
+        self.assertTrue(any("NGN per USD" in x.value for x in app.caption))
+        app.selectbox[1].set_value("USD-JPY").run()
+        app.selectbox[2].set_value(7).run()
+        self.assertIn("123.457 JPY", html())
+        self.assertIn("After 7 sessions", html())
+        self.assertEqual(rates.call_count, 3)
+        app.button[0].click().run()
+        self.assertEqual(rates.call_count, 4)
+        rates.assert_called_with("USD-JPY")
+        app.selectbox[0].set_value("Metals").run()
+        rates.assert_called_with("XAU-USD")
+        self.assertEqual(len(app.selectbox[1].options), 4)
+        self.assertTrue(any("USD per troy ounce" in x.value for x in app.caption))
+        app.selectbox[1].set_value("XAG-USD").run()
+        app.selectbox[2].set_value(3).run()
+        self.check_dashboard()
+        self.assertIn("123.457 USD", html())
+        self.assertIn("reference rate above", html())
+        self.assertIn("After 3 sessions", html())
+        self.assertNotIn("closing above", html())
+        self.assertEqual(crypto.call_count, 1)
+        app.selectbox[0].set_value("Crypto markets").run()
+        self.check_dashboard()
+        self.assertIn("closing above", html())
+        self.assertIn("1 day", app.selectbox[2].options)
+        self.assertEqual(app.button_group(key="view").options, ["Line", "Candles"])
+
+    @patch("fx_rates.fetch_fx", side_effect=MarketDataError("No reference rate."))
+    @patch("market_data.fetch_daily")
+    def test_missing_reference_does_not_show_previous_forecast(self, crypto, rates):
+        crypto.return_value = example_bars(), "Test data"
+        app = self.app.run()
+        app.selectbox[0].set_value("Metals").run()
+        rates.assert_called_once_with("XAU-USD")
+        self.assertIn("No reference rate", app.warning[0].value)
+        self.assertFalse(app.tabs)
+        self.assertFalse(app.download_button)
+        self.assertEqual(crypto.call_count, 1)
+
     @patch("market_data.fetch_daily", side_effect=MarketDataError("No provider."))
     def test_unavailable_feed_requires_explicit_demo(self, fetch):
         app = self.app.run()

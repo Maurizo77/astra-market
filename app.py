@@ -9,18 +9,24 @@ import streamlit as st
 
 from forecast import HORIZONS, Forecast, run_forecast
 from market_data import SYMBOLS, MarketDataError, fetch_daily, parse_csv
+from markets import FOREX, METALS, REFERENCES, load_reference
 from paper_view import account_view, private_mode, replay_view
 from visuals import forecast_panel, masthead, price_chart, price_heading
 
 
 COINS = dict(zip(SYMBOLS, ("Bitcoin", "Ethereum", "Solana", "XRP", "Cardano", "Litecoin"), strict=True))
+MARKETS = {
+    "Crypto markets": {symbol: f"{name} · {symbol}" for symbol, name in COINS.items()},
+    "Forex pairs": {m.symbol: m.pair for m in FOREX},
+    "Metals": {m.symbol: f"{m.title} · {m.pair}" for m in METALS},
+}
 
 
-@st.cache_data(ttl=900, max_entries=12, show_spinner=False)
+@st.cache_data(ttl=900, max_entries=32, show_spinner=False)
 def load_market(symbol: str, utc_day: str):
     # The day is part of the cache key to prevent serving yesterday's history
     # across a UTC date change, even on a shared Streamlit server.
-    return fetch_daily(symbol)
+    return load_reference(symbol) if symbol in REFERENCES else fetch_daily(symbol)
 
 
 def demo_bars():
@@ -44,16 +50,19 @@ def get_data(source, symbol, refresh):
             st.download_button("Get a sample CSV", demo_bars().to_csv(index=True),
                                "synthetic_prices.csv", "text/csv", on_click="ignore")
             st.stop()
-        return parse_csv(data.getvalue()), "CSV", "Uploaded market", "", False, False
+        return parse_csv(data.getvalue()), "CSV", "Uploaded market", ""
     if source == "Offline demo":
         st.warning("Simulated prices for practice. These results do not describe a real market.")
-        return demo_bars(), "Simulated", "Demo index", "SYNTHETIC", False, True
+        return demo_bars(), "Simulated", "Demo index", "SYNTHETIC"
     day = datetime.now(timezone.utc).date().isoformat()
     if refresh:
         load_market.clear(symbol, day)
     with st.spinner(f"Checking completed {symbol} prices…"):
         bars, provider = load_market(symbol, day)
-    return bars, provider, COINS[symbol], symbol.replace("-", " / "), True, False
+    if symbol in REFERENCES:
+        market = REFERENCES[symbol]
+        return bars, provider, market.title, market.pair
+    return bars, provider, COINS[symbol], symbol.replace("-", " / ")
 
 
 def record_frame(result, bars, horizon):
@@ -70,6 +79,7 @@ def stat(label, value, note):
 
 def show_results(result: Forecast, bars, horizon, dataset, provider):
     scores = record_frame(result, bars, horizon)
+    observation = "reference rate" if dataset in REFERENCES else "close"
     with st.container(border=True, key="record"):
         performance, detail, history = st.tabs(["Track record", "How it works", "Past forecasts"])
         with performance:
@@ -79,7 +89,7 @@ def show_results(result: Forecast, bars, horizon, dataset, provider):
                      f"Always predicting higher scored {result.baseline_accuracy:.1%}")
             with middle:
                 stat("Probability error · Brier score", f"{result.brier:.4f}",
-                     f"Historical rate scored {result.baseline_brier:.4f} · Lower is better")
+                     f"Benchmark scored {result.baseline_brier:.4f} · Lower is better")
             with right:
                 stat("Forecasts tested", f"{len(scores):,}",
                      f"{scores.forecast_date.min():%d %b %Y} to {scores.forecast_date.max():%d %b %Y}")
@@ -87,24 +97,27 @@ def show_results(result: Forecast, bars, horizon, dataset, provider):
             outcome = ("had lower error than" if delta < -0.00005 else
                        "had higher error than" if delta > 0.00005 else "roughly matched")
             st.markdown(
-                f"On this historical test, the model **{outcome}** the simple historical rate "
-                "for the probability of a higher close."
+                f"On this test, the model **{outcome}** the benchmark, which predicts the chance "
+                f"of a higher {observation} using the historical frequency of increases."
             )
+            if dataset in REFERENCES:
+                st.caption("This test uses the history available today. The provider may revise past reference rates.")
             if horizon > 1:
                 st.caption("Multi-session forecasts overlap. Their outcomes are not independent.")
             st.caption("A correct direction does not imply a profit. This test ignores position size, fees and slippage.")
         with detail:
             st.markdown(
-                f"The estimate asks whether the close **{horizon} session{'s' if horizon > 1 else ''} ahead** "
-                "will be higher than the latest close. A flat close counts with lower closes. "
-                "Crypto sessions use UTC days. Each CSV row counts as one session.\n\n"
+                f"The estimate asks whether the {observation} **{horizon} session{'s' if horizon > 1 else ''} ahead** "
+                f"will be higher than the latest {observation}. An unchanged value counts as flat or lower. "
+                "Each available weekday rate counts as one session for forex and metals. "
+                "Crypto uses UTC days. Each CSV row counts as one session.\n\n"
                 "Regularized logistic regression uses recent log returns, volatility and the fraction "
-                "of sessions with a gain. Each test fit uses only outcomes known at that date, "
+                "of sessions with a gain. Each test fit uses only outcomes dated on or before that forecast, "
                 "then predicts up to 30 consecutive sessions before refitting. The test covers the "
                 "last half of eligible rows, capped at 365. The latest forecast uses a fresh fit.\n\n"
                 "**Accuracy** treats probabilities of at least 50% as higher. "
                 "**Brier score** averages the squared gap between each probability and the actual "
-                "outcome (1 for higher, 0 otherwise). Its benchmark uses the higher-close rate "
+                "outcome (1 for higher, 0 otherwise). Its benchmark uses the fraction of increases "
                 "available at each training cutoff."
             )
             st.markdown("**What influenced this estimate?**")
@@ -116,7 +129,7 @@ def show_results(result: Forecast, bars, horizon, dataset, provider):
                 "With only one outcome class the model uses a smoothed historical rate."
             )
         with history:
-            st.caption("These forecasts were reconstructed from earlier closes. The most recent resolved forecast is first.")
+            st.caption("These forecasts were reconstructed from earlier prices. The most recent resolved forecast is first.")
             table = pd.DataFrame({
                 "Forecast date": scores.forecast_date.dt.date,
                 "Outcome date": scores.outcome_date.dt.date,
@@ -152,29 +165,37 @@ def main():
 def forecast_view():
     with st.container(border=True, key="controls"):
         a, b, c, d = st.columns([1.2, 1.45, 1.12, .8], vertical_alignment="bottom")
-        source = a.selectbox("Price source", ["Crypto markets", "Upload CSV", "Offline demo"])
+        source = a.selectbox("Price source", [*MARKETS, "Upload CSV", "Offline demo"])
         crypto = source == "Crypto markets"
-        symbol = b.selectbox("Market", SYMBOLS if crypto else [source],
-                             format_func=lambda pair: f"{COINS[pair]} · {pair}" if crypto else pair,
-                             disabled=not crypto)
+        online = source in MARKETS
+        demo = source == "Offline demo"
+        choices = MARKETS.get(source, {source: source})
+        symbol = b.selectbox("Market", list(choices), format_func=choices.get, disabled=not online)
+        reference = REFERENCES.get(symbol)
         horizon = c.selectbox("Forecast horizon", HORIZONS, format_func=lambda n:
                               f"{n} {'day' if crypto else 'session'}{'s' if n > 1 else ''}")
         refresh = d.button("Refresh", icon=":material/refresh:", type="primary", width="stretch",
-                           disabled=not crypto)
+                           disabled=not online)
+        if reference:
+            st.caption(f"Quoted in {reference.unit}. Forecasts use daily reference rates, which can differ "
+                       "from live broker prices. Each published weekday before today (UTC) counts as one session.")
     try:
-        bars, provider, title, pair, usd, demo = get_data(source, symbol, refresh)
+        bars, provider, title, pair = get_data(source, symbol, refresh)
         result = run_forecast(bars, horizon)
     except MarketDataError as exc:
-        st.warning(f"Cannot verify the latest {symbol} daily close. {exc}")
+        st.warning(f"Cannot verify the latest {symbol} price. {exc}")
         st.info("Choose Offline demo under Price source to explore the app with simulated prices.")
         st.stop()
     except ValueError as exc:
         st.error(str(exc))
         st.stop()
 
+    if reference and bars.index[-1] < pd.Timestamp.now("UTC").tz_localize(None).normalize() - pd.offsets.BDay(1):
+        st.warning(f"The latest published rate is from {bars.index[-1]:%d %b %Y}. "
+                   "The forecast starts from that date. The feed may be delayed or the market may be closed.")
     left, right = st.columns([1.65, 1], gap="medium")
     with left, st.container(border=True, key="prices", gap="small"):
-        price_heading(bars, title, pair, provider, usd)
+        price_heading(bars, title, pair, provider, crypto, reference)
         windows, style = st.columns([1.5, 1], vertical_alignment="center")
         options = [30, 90, 180, "All"]
         period = windows.segmented_control("History in sessions", options, default=90, required=True,
@@ -185,10 +206,10 @@ def forecast_view():
                                            required=True, label_visibility="collapsed", key="view")
         else:
             view = "Line"
-        price_chart(bars, len(bars) if period == "All" else int(period), view == "Candles", usd)
+        price_chart(bars, len(bars) if period == "All" else int(period), view == "Candles", crypto, reference)
     with right:
-        forecast_panel(result, horizon, bars, usd, demo)
-    show_results(result, bars, horizon, symbol if crypto else ("demo" if demo else "upload"), provider)
+        forecast_panel(result, horizon, bars, crypto, demo, reference)
+    show_results(result, bars, horizon, symbol if online else ("demo" if demo else "upload"), provider)
 
 
 if __name__ == "__main__":
