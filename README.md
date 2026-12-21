@@ -105,6 +105,37 @@ The **Track record** shows the last half of eligible historical outcomes, up to 
 
 Read the [CFTC advisory on trading bots](https://www.cftc.gov/PressRoom/PressReleases/8854-24). Historical tests cannot guarantee future returns.
 
+## Model lab
+
+Open **Model lab**, choose a public market and a horizon, then press **Compare models**. The lab shows a 90-session price chart and fits the alternatives on demand. It runs on the laptop and on Streamlit. It does not submit orders, change the primary forecast or write to the private forecast ledger. Uploaded files and demo prices stay outside this comparison.
+
+- **Accuracy** uses the most likely of three outcomes on the same final 180 resolved forecast dates for every model. The separate calls column counts directions that passed the confidence and recent benchmark checks. Compare the hit rate on those dates with Repeat on those same dates. The main **Track record** can cover 365 forecasts, so its percentages can differ.
+- **After costs** uses the same delayed fills and costs described above. Benchmarks take every non-flat direction. The other models use the same eligibility rules as Astra. Higher accuracy can coincide with losses. Check the number of trades.
+- **Latest estimates** shows probabilities and the current regime blend weights. **Download comparison** includes the three paired probability tests. Overlapping horizons, correlated markets, revised data and repeated model comparisons limit what can be inferred. Try measuring new dates before using a research result to change the simulator.
+
+### Experimental models
+
+The primary model still refits daily. Each alternative refits once at the first observed session of each month, using up to 720 training rows. Training targets must finish strictly before that session. All other dates in the month use their own features and that fixed fit. The fitted scaler uses the training window only. Missing feature values map to its mean. Binary models learn up versus all other outcomes, then split the remaining probability according to the smoothed historical fraction of unchanged prices among non-rises.
+
+| Comparison | What to check |
+| --- | --- |
+| Price control and EMA | Two regularized logistic regressions. The control uses returns, streaks, volatility, trend and calendar effects. The second adds the volatility-scaled log distance to the 8-session exponential moving average and the gap between the 8- and 21-session averages. |
+| Trees | [Random Forest](https://scikit-learn.org/stable/modules/generated/sklearn.ensemble.RandomForestClassifier.html), [XGBoost](https://xgboost.readthedocs.io/en/stable/parameter.html), [LightGBM](https://lightgbm.readthedocs.io/en/stable/Parameters-Tuning.html) and [CatBoost](https://catboost.ai/docs/en/concepts/python-reference_catboostclassifier) use the same inputs as EMA. Each uses 32 shallow trees with fixed seeds and one CPU thread. |
+| LSTM | A small recurrent neural network trained from scratch in NumPy with eight consecutive observations, six memory units and 32 Adam updates. Unlabeled prices between training and forecasting keep each input sequence continuous. |
+| EMA + sentiment | The [Alternative.me Crypto Fear & Greed Index](https://alternative.me/crypto/fear-and-greed-index/) is a Bitcoin sentiment proxy that includes market behavior. All six crypto markets use the same proxy, shifted forward two UTC days. Missing dates stay missing. This comparison uses no headline feed. Check it against EMA for the same crypto market and dates. |
+
+For separate offline research, `sentiment.load_sentiment_csv(path, symbol)` accepts an absolute local CSV path with columns `symbol,published_at,sentiment`. Use one score between −1 and +1 per symbol and UTC date, with a public release timestamp including its time zone. Pass the returned series to `model_lab.run_lab` as `sentiment`. The adapter applies the same two-day delay. The public app never reads this file.
+
+### Ensemble learning
+
+The pool contains Astra, Repeat, Drift, EMA, the four tree methods and LSTM. Price control and the sentiment variant remain independent comparison rows. If the optional boosting libraries fail to load, the UI explicitly labels the smaller pool.
+
+1. **Equal blend** gives each member the same share.
+2. **Adaptive blend** scores the last 60 outcomes that finished before each forecast. Each observation loses half its influence after 30 sessions. Weights are proportional to exp(−0.5 × weighted log loss sum / horizon).
+3. **Regime blend** doubles the influence of prior results with matching volatility and trend, then normalizes the total influence to the same size as the adaptive blend. A log gap between EMA 8 and EMA 21 greater than one trailing 14-session standard deviation of log returns indicates a rising trend. A gap below minus one indicates a falling trend. The rest are labeled range.
+
+These are historical reconstructions. No model wins a permanent place in the primary forecast by ranking first on a single past sample.
+
 ## Deploy on Streamlit Community Cloud
 
 1. Sign in at [Streamlit Community Cloud](https://share.streamlit.io/) with the GitHub account that has administrative access to the repository.

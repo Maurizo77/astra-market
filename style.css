@@ -7,7 +7,7 @@ header[data-testid="stHeader"] {background: transparent; height: 2rem}
 div[data-testid="stVerticalBlockBorderWrapper"], .st-key-prices, .st-key-record {
     border-color: #dfe6ed;
 }
-.st-key-prices, .st-key-record, .st-key-controls {
+.st-key-prices, .st-key-record, .st-key-controls, .st-key-lab {
     background: #fff;
     border-radius: 18px;
 }

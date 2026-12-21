@@ -235,7 +235,7 @@ def main():
     st.set_page_config(page_title="Astra Market · Forecasts & paper trading", page_icon="📈", layout="wide")
     st.html(Path(__file__).with_name("style.css"))
     masthead()
-    pages = ["Forecasts", "Paper replay"]
+    pages = ["Forecasts", "Model lab", "Paper replay"]
     if private_mode():
         pages.insert(0, "Paper account")
     page = st.segmented_control("Workspace", pages, default=pages[0], required=True,
@@ -244,16 +244,19 @@ def main():
         account_view()
     elif page == "Paper replay":
         replay_view(load_market, forecast_market)
+    elif page == "Model lab":
+        forecast_view(lab=True)
     else:
         forecast_view()
     st.caption("For research only. All trades and balances are simulated. "
                "Astra Market cannot place real orders or access a wallet.")
 
 
-def forecast_view():
+def forecast_view(lab=False):
     with st.container(border=True, key="controls"):
         a, b, c, d = st.columns([1.2, 1.45, 1.12, .8], vertical_alignment="bottom")
-        source = a.selectbox("Price source", [*MARKETS, "Upload CSV", "Offline demo"])
+        sources = list(MARKETS) if lab else [*MARKETS, "Upload CSV", "Offline demo"]
+        source = a.selectbox("Price source", sources)
         crypto = source == "Crypto markets"
         online = source in MARKETS
         demo = source == "Offline demo"
@@ -285,6 +288,10 @@ def forecast_view():
     if reference and quality.stale:
         st.warning(f"The latest published rate is from {bars.index[-1]:%d %b %Y}. "
                    "The forecast starts from that date. The feed may be delayed or the market may be closed.")
+    if lab:
+        from lab_view import lab_panel
+        lab_panel(bars, result, dataset, horizon, pipeline.market_kind(dataset), provider, quality.stale)
+        return
     left, right = st.columns([1.65, 1], gap="medium")
     with left, st.container(border=True, key="prices", gap="small"):
         price_heading(bars, title, pair, provider, crypto, reference)
