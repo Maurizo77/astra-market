@@ -44,7 +44,7 @@ The worker runs with the local server even when the browser tab is closed. The l
 ### Default simulation rules
 
 - Once per UTC day, estimate the chance that BTC/USD closes above the previous completed close. Sample the public spot ticker every five minutes. The forecast refers to the daily close, so it cannot be read as the probability of a profit from a later entry price.
-- At 55% or above, spend 20% of available virtual cash including the entry fee. Hold at most one long position with no leverage. At 45% or below, exit it. A sale blocks another entry that UTC day.
+- With a Higher call and at least 55% chance of rising, spend 20% of available virtual cash including the entry fee. Hold at most one long position with no leverage. Exit on a Lower call when the estimated chance of rising is 45% or less. An abstention leaves price-based exits active. A sale blocks another entry that UTC day.
 - Sell if an observed price drops 3% below the entry fill or rises 6% above it. A 2% loss of total account value relative to the previous UTC day's last mark triggers an exit and blocks buys for the rest of the day. These thresholds can be exceeded between checks or during a data outage.
 - Apply a 0.10% fee and 0.05% adverse slippage on each side. These are assumptions for the experiment. Mark open positions at the observed price without estimating a future selling fee.
 - A stale or unavailable quote prevents fills. The worker retries failed checks after a minute. Missing daily forecasts block entries while price-based exits can still run on verified quotes. Public ticker sources are [Bitstamp](https://www.bitstamp.net/api/) and [Coinbase Exchange](https://docs.cdp.coinbase.com/api-reference/exchange-api/rest-api/products/get-product-ticker).
@@ -63,24 +63,47 @@ The replay uses walk-forward one-day forecasts from the preceding close. Simulat
 - **Upload CSV** accepts other markets. Use a UTF-8 comma-separated file up to 2 MiB with 250 to 5,000 completed sessions. Include one row per date. Required columns are `date` in YYYY-MM-DD format and a positive numeric `close`. Optional columns are `open`, `high`, `low` and `volume`. Do not use currency signs or thousands separators. Use consistent split-adjusted prices where appropriate. Gaps count as non-trading days. The uploader offers a synthetic example.
 - **Offline demo** uses generated data. An unavailable feed never triggers a silent change to simulated prices.
 
-Forex and metals use [Frankfurter's daily blended reference rates](https://frankfurter.dev/) for forecasts only. These rates may be revised and can differ from broker quotes. Their line charts show up to three years of published weekdays before the current UTC date. Each available weekday counts as one session. The app skips missing dates, flags delayed data and withholds a forecast if the last rate is more than five weekdays old. Check the date above the chart.
+Forex and metals use [Frankfurter's daily blended reference rates](https://frankfurter.dev/) for forecasts only. These rates may be revised and can differ from broker quotes. Their line charts show up to 1,500 published weekdays before the current UTC date. Each available weekday counts as one session. The app skips missing dates, flags delayed data and withholds a forecast if the last rate is more than five weekdays old. Check the date above the chart.
 
 Forecasts and replays fetch data on a run or interaction and cache successful market responses for up to 15 minutes within each UTC day. **Refresh** requests fresh data. The laptop account worker runs separately on its own schedule.
 
 On Community Cloud, uploaded data travels to the app server. Use public market data only. For private data, run locally. Application code processes uploads in memory, without writing them to disk or caching them across sessions. Keep local exports and credentials out of source control.
 
+## Rolling forecasts
+
+**Forecasts**, **Paper replay** and the private worker call the same daily model. Each forecast uses only the price history through its origin and the cross-market inputs eligible on each date. Identical data and market type give the same estimate. A change of source, revisions, missing data or less warm-up history can still change a reconstruction.
+
+- At each origin, label the raw return over 1, 3 or 7 observed sessions as lower (-1), exactly flat (0) or higher (+1). Training, blend weights, calibration and the decision gate exclude targets ending on or after the forecast date. This purges unresolved outcomes and leaves one session of embargo. No test target enters its own forecast.
+- Fit a six-feature price logit and three richer regularized direction logits on up to 180, 365 and 720 labeled sessions. Windows expand until full and then roll. The richer models use lagged returns, streaks, short-term autocorrelation, volatility, trend and distance from the moving average. Weekday, Friday, weekend and session-gap effects distinguish continuous crypto trading from weekday references. Context includes a lagged dollar move, rolling correlations and volatility interactions. Missing observations are neutralized at the training mean. Flat probability uses a smoothed class frequency, and the logistic direction model splits the remaining mass.
+- **Repeat** predicts the last signed change, including a flat move. For probability scoring it uses earlier outcomes following that sign, shrunk with 20 observations of the training class mix. **Drift** uses half the recent mean log return over up to 60 sessions scaled by 21-session realized volatility and the square root of the horizon. Both are also ensemble candidates.
+- Weights are proportional to exp(-0.5 times cumulative out-of-sample log loss divided by the horizon) over the last 90 eligible forecasts. The higher horizon discount reduces the influence of overlapping labels. Calibration uses five bands of higher minus lower probability. A Dirichlet update combines 40 parts current blend, 12 parts training class mix and past resolved class counts from the same band discounted by the horizon.
+- **Abstain** suppresses forecast-driven paper orders. The highest directional probability must be at least 55%. The gate requires at least 18 resolved forecasts in the current volatility regime among the last 90 eligible observations. High volatility means the 14-session standard deviation exceeds the trailing 60-session measure. In that regime Astra must beat **both** Repeat and Drift on mean log loss, by more than 0.005 for forex and metals or more than zero for crypto and custom data. Three unchanged prices in succession also block calls. These settings are research assumptions.
+
+### Context and data quality
+
+The online model uses up to 1,500 daily rows. A short or unavailable warm-up page can leave less history. Daily crypto labels must be midnight UTC, contiguous and completed. FX and metals use weekday reference dates. Missing dates stay missing. **Data checks, revisions and cross-market inputs** shows gaps, stale sessions, flat runs, available sources and latest input dates. Delayed reference data disables current calls. The app rejects prolonged outages. No macro inputs are fetched for demos or uploads.
+
+| Input | Source and meaning |
+| --- | --- |
+| Rates | [US Treasury daily rates](https://home.treasury.gov/policy-issues/financing-the-government/interest-rate-statistics), 10-year yield and 10-year minus 2-year spread |
+| Dollar strength | Equal-weight log change in EUR, GBP, JPY, CAD and CHF per USD from [Frankfurter](https://frankfurter.dev/). This basket has different weights from DXY. |
+| Implied volatility | [Deribit](https://docs.deribit.com/) BTC DVOL by default. To substitute your own authorized equity VIX series, set the environment variable `ASTRA_VIX_CSV` to an absolute local CSV path with DATE and CLOSE columns (MM/DD/YYYY) before launching the private app. |
+| Crypto funding pressure | Deribit BTC perpetual premium relative to BTC/USDC spot. USDC moves can affect this proxy. It does not measure actual funding payments, open interest or ETF flows. |
+
+Source date D is eligible starting D+2 UTC. Treasury, the currency basket and local VIX may carry forward at most three more days. Both crypto series require the exact delayed observation. Inputs are cached by UTC date per process. An unavailable source can therefore remain missing until the next day or restart. Providers can revise history, and a conservative publication delay cannot reconstruct original releases.
+
+On the laptop, `local/history.sqlite3` stores the first forecast per symbol, horizon, channel and observation date, and tracks changed quotes separately from provider switches. Check the same symbol again after the horizon to resolve earlier forecasts against the first observed outcome from the same provider. The ledger does not backfill forecasts while the computer is off. A dashboard row and a paper row can refer to the same market day. Use **Download issued forecasts** on the laptop to review them. No private history file is written by the public dashboard.
+
 ## Evaluating forecasts
 
-The model uses log returns over 1, 3, 7 and 21 sessions, 14-session volatility and the 14-session share of positive moves. It standardizes the inputs and fits regularized logistic regression using only available outcomes. A training set with one outcome uses a smoothed historical rate.
+The **Track record** shows the last half of eligible historical outcomes, up to 365. **Past forecasts** exports the raw return, class, call, probability vectors, decision reason, weights and component losses. These are reconstructions. Compare with the laptop ledger for predictions that were actually issued.
 
-The walk-forward test uses the last half of labeled observations, up to 365. It retrains every 30 observations, removing any label that would still have been unknown on the prediction date. The current forecast refits on all resolved examples. Three- and seven-session tests have overlapping outcomes.
+- All-row accuracy uses the most likely class, except for the raw Repeat rule. Call accuracy includes only explicit directions. Coverage shows how often a call was made. Compare the mean prediction and observed rise frequency in the 55%+ bucket separately.
+- Lower three-class Brier (sum of squared errors, 0 to 2) and natural log loss are better. Calibration slope and ten-bin expected calibration error (ECE) evaluate a rise against all other outcomes. Ideal values are 1 and 0 respectively. Unidentified measures are blank.
+- Three- and seven-session outcomes overlap. Two-sided, paired walk-forward log-loss tests use Newey-West autocorrelation-robust errors with at least twice the horizon minus one lag. Small samples or negligible variance suppress the p-value. P-values are exploratory and unadjusted for multiple comparisons. They do not measure profits.
+- The after-cost comparison models one fixed-notional long or short position at a time. Crypto enters at the next open and exits at the target close. A series without opens enters at the following observation and then holds for the horizon. This is a delayed reference-price illustration. Each side assumes a 0.10% fee and 0.05% adverse slippage. Annualized Sharpe includes idle days, zero cash yield and no carry. **Paper replay** and the **Paper account** use the separate long-only risk rules described above.
 
-| Measure | Interpretation | Comparison |
-| --- | --- | --- |
-| Direction accuracy | Fraction correct using a 50% cutoff for higher | Always predict an increase |
-| Brier score | Mean squared probability error, lower is better | Fraction of increases in each training window |
-
-Past forecasts are reconstructions from historical closes or reference rates. The downloadable test results record both dates, probabilities, outcome (1 for higher, 0 for flat or lower), decimal price return and direction correctness. These metrics omit fees, slippage, spreads, liquidity and position size. See the [CFTC advisory on trading bots](https://www.cftc.gov/PressRoom/PressReleases/8854-24).
+Read the [CFTC advisory on trading bots](https://www.cftc.gov/PressRoom/PressReleases/8854-24). Historical tests cannot guarantee future returns.
 
 ## Deploy on Streamlit Community Cloud
 

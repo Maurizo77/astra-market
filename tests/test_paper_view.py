@@ -21,6 +21,7 @@ class PaperViewTests(unittest.TestCase):
     def setUp(self):
         self.app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"),
                                     default_timeout=35)
+        self.context = self.enterContext(patch("pipeline.context_for", return_value=(pd.DataFrame(), ())))
         st.cache_data.clear()
         self.addCleanup(st.cache_data.clear)
 
@@ -35,11 +36,13 @@ class PaperViewTests(unittest.TestCase):
 
     @patch.dict(os.environ, ASTRA_LOCAL_PAPER="")
     @patch("paper_bot.snapshot", side_effect=AssertionError("Private account read from public app"))
+    @patch("history_audit.record_forecast", side_effect=AssertionError("Saving a public forecast"))
     @patch("market_data.fetch_daily")
-    def test_public_replay_keeps_wallet_private(self, fetch, snapshot):
+    def test_public_replay_keeps_wallet_private(self, fetch, record, snapshot):
         close = np.exp(np.random.default_rng(3).normal(0, .02, 540).cumsum()) * 120
+        yesterday = datetime.now(timezone.utc).date() - timedelta(days=1)
         fetch.return_value = pd.DataFrame(
-            {"open": close, "close": close}, index=pd.date_range("2024-01-01", periods=540)
+            {"open": close, "close": close}, index=pd.date_range(end=yesterday, periods=540)
         ), "Test feed"
         app = self.app.run()
         self.assertFalse(app.exception)
@@ -49,10 +52,12 @@ class PaperViewTests(unittest.TestCase):
         self.assertEqual(len(app.slider), 6)
         self.assertEqual(len(app.tabs), 2)
         self.assertEqual(len(app.dataframe[-1].value), 90)
+        self.assertTrue(any("abstained" in caption.value.lower() for caption in app.caption))
         app.selectbox[1].set_value(180).run()
         self.assertFalse(app.exception)
         self.assertEqual(len(app.dataframe[-1].value), 180)
         snapshot.assert_not_called()
+        record.assert_not_called()
 
     @patch("paper_view.private_mode", return_value=True)
     def test_laptop_paper_controls(self, private):
@@ -66,7 +71,7 @@ class PaperViewTests(unittest.TestCase):
         self.assertFalse(app.exception)
         self.assertTrue(app.button[2].disabled)
         current = datetime.now(timezone.utc).replace(hour=7, minute=30, second=0)
-        with patch.object(paper_bot, "_signal", return_value=(.65, "Feed")):
+        with patch.object(paper_bot, "_signal", return_value=(.65, "Feed", "Higher", "Test gate")):
             for i in range(2):
                 stamp = current + timedelta(minutes=6*i)
                 with patch.object(paper_bot, "now", return_value=stamp), patch.object(
@@ -75,6 +80,7 @@ class PaperViewTests(unittest.TestCase):
                     paper_bot.cycle(db)
         app.run()
         self.assertFalse(app.exception)
+        self.assertTrue(any("Higher · Test gate" in caption.value for caption in app.caption))
         self.assertFalse(app.button[2].disabled)
         self.assertEqual(len(app.dataframe[0].value), 1)
         app.button[1].click().run()

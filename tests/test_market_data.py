@@ -97,6 +97,21 @@ def coinbase_page(url, **params):
 
 @patch.object(md, "_today", return_value=TODAY)
 class ProviderTests(unittest.TestCase):
+    @patch.object(md, "_bitstamp_page")
+    def test_warmup_page_requires_consistent_overlap_and_daily_dates(self, page, today):
+        index = pd.date_range(end=TODAY-pd.Timedelta(days=1), periods=1500)
+        prices = pd.DataFrame({"open": 10., "high": 11., "low": 9.,
+                               "close": 10., "volume": 42.}, index=index)
+        latest = prices.tail(1000)
+        older = prices.iloc[:505]
+        page.side_effect = [latest, older]
+        full = md._bitstamp("BTC-USD", TODAY)
+        self.assertTrue(full.index.equals(index))
+        for invalid in (older.assign(close=10.5), older.drop(index[20]),
+                        older.iloc[:500], requests.Timeout()):
+            page.side_effect = [latest, invalid]
+            pd.testing.assert_frame_equal(md._bitstamp("BTC-USD", TODAY), latest)
+
     @patch.object(md.requests, "get")
     def test_bitstamp_is_first_and_keeps_yesterday(self, get, today):
         get.return_value.json.return_value = bitstamp_payload()
@@ -104,8 +119,8 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(provider, "Bitstamp")
         get.assert_called_once_with(
             "https://www.bitstamp.net/api/v2/ohlc/btcusd/",
-            params={"step": 86400, "limit": 720, "exclude_current_candle": "true"},
-            timeout=(3, 5),
+            params={"step": 86400, "limit": 1000, "exclude_current_candle": "true"},
+            timeout=(6, 12),
             allow_redirects=False,
         )
         self.assertEqual(len(bars), 720)
@@ -146,8 +161,8 @@ class ProviderTests(unittest.TestCase):
         request.side_effect = reply
         bars, provider = md.fetch_daily("BTC-USD")
         self.assertEqual(provider, "Coinbase Exchange")
-        self.assertEqual(request.call_count, 5)
-        self.assertEqual(len(bars), 720)
+        self.assertEqual(request.call_count, 8)
+        self.assertEqual(len(bars), 1500)
         self.assertEqual(list(bars.iloc[0]), [6, 10, 5, 8, 20])
         self.assertTrue((bars.close == 8).all())
         self.assertEqual(bars.index[-1], TODAY - pd.Timedelta(days=1))

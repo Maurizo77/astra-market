@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -20,12 +21,12 @@ class PaperBotTests(unittest.TestCase):
         self.clock = datetime(2025, 4, 16, 12, tzinfo=timezone.utc)
         self.price = 100.0
         self.p = 0.70
+        self.abstain = False
         self.now = self.enterContext(patch.object(bot, "now", side_effect=lambda: self.clock))
         self.quote = self.enterContext(patch.object(bot, "fetch_quote", side_effect=self.tick))
         self.daily = self.enterContext(patch.object(bot, "fetch_daily", side_effect=self.history))
-        self.model = self.enterContext(patch.object(
-            bot, "run_forecast", side_effect=lambda *_: SimpleNamespace(probability=self.p)
-        ))
+        self.context = self.enterContext(patch.object(bot, "context_for", return_value=(pd.DataFrame(), ())))
+        self.model = self.enterContext(patch.object(bot, "run_forecast", side_effect=self.forecast))
         bot.initialize(self.path)
 
     def tick(self, symbol):
@@ -33,7 +34,14 @@ class PaperBotTests(unittest.TestCase):
 
     def history(self, symbol):
         yesterday = self.clock.date() - timedelta(days=1)
-        return pd.DataFrame({"close": [100.0]}, index=pd.DatetimeIndex([yesterday])), "Test daily"
+        return pd.DataFrame({"close": 100.0}, index=pd.date_range(end=yesterday, periods=3)), "Test daily"
+
+    def forecast(self, bars, horizon, context, kind):
+        call = "Abstain" if self.abstain else ("Higher" if self.p > .5 else "Lower")
+        return SimpleNamespace(
+            probability=self.p, down_probability=.99 - self.p, flat_probability=.01,
+            call=call, reason="Test gate", context_used=tuple(context.columns),
+        )
 
     def check(self, seconds=0):
         self.clock += timedelta(seconds=seconds)
@@ -50,7 +58,11 @@ class PaperBotTests(unittest.TestCase):
         self.p = 0.30
         self.check(bot.INTERVAL)
         self.daily.assert_called_once_with("BTC-USD")
+        self.context.assert_called_once_with("BTC-USD")
         self.model.assert_called_once()
+        _, horizon, context, kind = self.model.call_args.args
+        self.assertEqual((horizon, kind), (1, "crypto"))
+        self.assertIs(context, self.context.return_value[0])
         self.price = 102.0
         self.check(86400)
         bot.initialize(self.path)
@@ -61,6 +73,105 @@ class PaperBotTests(unittest.TestCase):
         self.assertAlmostEqual(wallet.fees, log.fee.sum())
         self.assertAlmostEqual(wallet.equity, 1000 + log.pnl.sum())
         self.assertEqual(state["signal_day"], "2025-04-17")
+        self.assertEqual(state["signal_call"], "Lower")
+
+    def test_issued_forecasts_use_a_separate_database_and_settle_only_once(self):
+        self.check()
+        self.check(bot.INTERVAL)
+        self.check(86400)
+        ledger = self.path.with_name("history.sqlite3")
+        self.assertTrue(ledger.is_file())
+        with bot.transaction(ledger) as db:
+            rows = db.execute("""SELECT channel, origin, probability, call, outcome_date FROM forecasts
+                                 ORDER BY origin""").fetchall()
+            self.assertEqual([tuple(row) for row in rows], [
+                ("paper", "2025-04-15", .70, "Higher", "2025-04-16"),
+                ("paper", "2025-04-16", .70, "Higher", None),
+            ])
+            self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='wallet'").fetchone())
+        with bot.transaction(self.path) as db:
+            self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='forecasts'").fetchone())
+
+    def test_upgrade_preserves_position_and_rechecks_pre_gate_signal(self):
+        _, before, history, trades = self.check()
+        bot.request("pause", self.path)
+        # Recreate the legacy layout with a cached probability but no decision.
+        with bot.transaction(self.path, write=True) as db:
+            db.execute("ALTER TABLE wallet DROP COLUMN signal_call")
+            db.execute("ALTER TABLE wallet DROP COLUMN signal_reason")
+        bot.initialize(self.path)
+        bot.initialize(self.path)
+        state, account, marks, log = bot.snapshot(self.path)
+        self.assertEqual(account, before)
+        self.assertEqual(state["mode"], "pause")
+        self.assertEqual(state["signal_call"], "")
+        pd.testing.assert_frame_equal(marks, history)
+        pd.testing.assert_frame_equal(log, trades)
+        self.abstain = True
+        state, wallet, _, log = self.check(1)
+        self.assertEqual(self.model.call_count, 2)
+        self.assertEqual(state["signal_call"], "Abstain")
+        self.assertEqual(wallet.qty, before.qty)
+        self.assertEqual(len(log), 1)
+
+    def test_abstention_blocks_even_a_high_estimate_and_survives_restart(self):
+        self.abstain = True
+        self.check()
+        bot.initialize(self.path)
+        self.abstain = False
+        state, account, history, log = self.check(bot.INTERVAL)
+        self.assertEqual(state["signal_call"], "Abstain")
+        self.assertIn("Price features only", state["signal_reason"])
+        self.assertEqual(history.reason.tolist(), ["Model abstained", "Model abstained"])
+        self.assertEqual(account.cash, 1000)
+        self.assertTrue(log.empty)
+        self.model.assert_called_once()
+        self.assertEqual(self.check(86400)[-1].side.tolist(), ["BUY"])
+
+    def test_abstention_blocks_forecast_exit_but_retains_price_stop(self):
+        self.check()
+        self.abstain, self.p = True, .30
+        state, account, marks, log = self.check(86400)
+        self.assertEqual(state["signal_call"], "Abstain")
+        self.assertGreater(account.qty, 0)
+        self.assertEqual(marks.reason.iloc[-1], "Holding position")
+        self.assertEqual(log.side.tolist(), ["BUY"])
+        self.price = 96.0
+        _, account, _, log = self.check(bot.INTERVAL)
+        self.assertEqual(account.qty, 0)
+        self.assertEqual(log.reason.iloc[-1], "Stop loss")
+
+    def test_manual_exit_can_override_abstention(self):
+        self.check()
+        self.abstain, self.p = True, .30
+        self.check(86400)
+        bot.request("exit", self.path)
+        state, wallet, _, log = self.check(1)
+        self.assertEqual(self.model.call_count, 2)
+        self.assertEqual(state["mode"], "pause")
+        self.assertEqual(wallet.qty, 0)
+        self.assertEqual(log.reason.tolist(), ["Forecast entry", "Manual exit"])
+
+    def test_ledger_failure_is_visible_and_keeps_safety_exits_active(self):
+        self.check()
+        self.price = 107
+        with patch.object(bot, "record_forecast", side_effect=sqlite3.OperationalError("read only")):
+            state, wallet, _, log = self.check(86400)
+        self.assertIn("History could not be saved", state["signal_reason"])
+        self.assertEqual(log.reason.iloc[-1], "Take profit")
+        self.assertEqual(wallet.qty, 0)
+
+    def test_incomplete_crypto_candles_cannot_trigger_buys(self):
+        bars, name = self.history(bot.SYMBOL)
+        self.daily.side_effect = None
+        for invalid in [bars.drop(bars.index[1]), bars.shift(periods=1, freq="h")]:
+            self.daily.return_value = invalid, name
+            state, account, _, log = self.check(bot.INTERVAL)
+            self.assertTrue(state["error"])
+            self.assertEqual(account.qty, 0)
+            self.assertTrue(log.empty)
+        self.context.assert_not_called()
+        self.model.assert_not_called()
 
     def test_pause_survives_restart_and_still_allows_risk_exits(self):
         bot.request("pause", self.path)

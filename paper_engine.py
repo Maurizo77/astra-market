@@ -93,6 +93,7 @@ def step(
     *,
     allow_entry: bool = True,
     force_exit: bool = False,
+    abstain: bool = False,
 ) -> tuple[Account, Trade | None, str]:
     """Mark one UTC quote and simulate a decision using only information supplied.
 
@@ -135,7 +136,7 @@ def step(
             reason = "Stop loss"
         elif price >= account.entry * (1 + rules.take_profit):
             reason = "Take profit"
-        elif probability is not None and probability <= rules.sell:
+        elif not abstain and probability is not None and probability <= rules.sell:
             reason = "Forecast exit"
         else:
             return marked, None, "Holding position"
@@ -161,6 +162,8 @@ def step(
         return marked, None, "Waiting until next UTC day"
     if probability is None:
         return marked, None, "Waiting for forecast"
+    if abstain:
+        return marked, None, "Model abstained"
     if probability < rules.buy:
         return marked, None, "Below entry threshold"
 

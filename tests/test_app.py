@@ -27,6 +27,7 @@ class DashboardTests(unittest.TestCase):
     def setUp(self):
         st.cache_data.clear()
         self.addCleanup(st.cache_data.clear)
+        self.enterContext(patch("pipeline.context_for", return_value=(pd.DataFrame(), ())))
         self.app = AppTest.from_file(str(APP), default_timeout=40)
 
     def check_dashboard(self):
@@ -34,6 +35,28 @@ class DashboardTests(unittest.TestCase):
         self.assertFalse(self.app.error)
         self.assertEqual(len(self.app.tabs), 3)
         self.assertEqual(self.app.download_button[0].label, "Download test results")
+
+    @patch("history_audit.record_forecast")
+    @patch("paper_view.private_mode", return_value=True)
+    @patch("paper_view.account_view")
+    @patch("market_data.fetch_daily")
+    def test_private_dashboard_saves_only_online_results(self, fetch, account, private, record):
+        bars = example_bars()
+        bars.index = pd.date_range(end=pd.Timestamp.now("UTC").tz_localize(None).normalize()
+                                   - pd.Timedelta(days=1), periods=len(bars))
+        fetch.return_value = bars, "Offline fixture"
+        record.return_value.summary = "Test ledger"
+        record.return_value.forecasts = pd.DataFrame({"call": ["Abstain"]})
+        record.return_value.changes = pd.DataFrame()
+        app = self.app.run()
+        app.button_group(key="page").set_value("Forecasts").run()
+        self.check_dashboard()
+        record.assert_called_once()
+        self.assertEqual(record.call_args.args[0], "BTC-USD")
+        self.assertEqual(app.download_button[1].label, "Download issued forecasts")
+        app.selectbox[0].set_value("Offline demo").run()
+        self.check_dashboard()
+        record.assert_called_once()
 
     @patch("market_data.fetch_daily")
     def test_markets_refresh_and_charts(self, fetch):
@@ -93,6 +116,10 @@ class DashboardTests(unittest.TestCase):
         self.check_dashboard()
         self.assertIn("123.457 USD", html())
         self.assertIn("reference rate above", html())
+        self.assertIn("Flat ", html())
+        self.assertIn("Lower ", html())
+        self.assertIn("Accuracy when calling a direction", html())
+        self.assertIn("Probability quality and benchmark tests", [item.label for item in app.expander])
         self.assertIn("After 3 sessions", html())
         self.assertNotIn("closing above", html())
         self.assertEqual(crypto.call_count, 1)

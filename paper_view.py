@@ -9,7 +9,6 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from forecast import run_forecast
 from market_data import MarketDataError, SYMBOLS
 from paper_engine import Rules
 from paper_replay import replay
@@ -146,12 +145,14 @@ def _report(account, marks, trades, symbol):
 def _explain(rules: Rules):
     st.markdown(
         f"**Entry** · Invest {rules.allocation:.0%} of available cash if the chance of a higher daily close "
-        f"is at least {rules.buy:.0%}. Hold one long position at a time, without leverage.\n\n"
-        f"**Exit** · Sell at a forecast of {rules.sell:.0%} or less, a {rules.stop_loss:.0%} drop from "
+        f"is at least {rules.buy:.0%} and the model calls Higher. Hold one long position at a time, without leverage.\n\n"
+        f"**Exit** · Sell on a Lower call with upside probability at {rules.sell:.0%} or less, a {rules.stop_loss:.0%} drop from "
         f"the entry price, or a {rules.take_profit:.0%} gain. No re-entry on the same UTC day.\n\n"
         f"**Daily limit** · A {rules.daily_loss:.0%} decline in account value from the previous day's last "
         "mark closes the position and blocks entries until the next UTC day. Prices can jump past a limit "
         "between checks.\n\n"
+        "**Abstain** · No forecast-driven trades. Manual and price exits remain active. "
+        "A call requires at least 55% confidence and a recent advantage over both benchmarks.\n\n"
         f"**Costs** · Each fill assumes a {rules.fee:.2%} fee and {rules.slippage:.2%} adverse price movement. "
         "These are example settings. No exchange orders are sent."
     )
@@ -190,6 +191,8 @@ def account_view():
     if signal is not None:
         info = f"{signal:.1%} chance of a higher close · {bot.RULES.buy:.0%} entry threshold · {state['feed']} daily data"
     _banner("Bitcoin · Virtual account", status, info)
+    if signal is not None:
+        st.caption(f"Daily signal · {state['signal_call']} · {state['signal_reason']}")
     if not marks.empty:
         last = marks.iloc[-1]
         when = datetime.fromisoformat(account.last_time)
@@ -223,7 +226,7 @@ def account_view():
     _report(account, marks, trades, bot.SYMBOL)
 
 
-def replay_view(load_market):
+def replay_view(load_market, forecast_market):
     with st.container(border=True, key="paperOptions"):
         a, b, c = st.columns([1.3, 1, .7], vertical_alignment="bottom")
         symbol = a.selectbox("Replay market", SYMBOLS)
@@ -246,13 +249,16 @@ def replay_view(load_market):
     try:
         with st.spinner("Replaying past daily forecasts…"):
             bars, source = load_market(symbol, day)
-            scores = run_forecast(bars, 1).predictions
-            account, marks, trades = replay(bars, scores.probability, days, rules)
+            result, _, _ = forecast_market(bars, symbol, 1)
+            scores = result.predictions
+            account, marks, trades = replay(bars, scores.probability, days, rules, scores.call)
     except (MarketDataError, ValueError) as exc:
         st.warning(f"Replay unavailable. {exc}")
         return
     _banner(f"{symbol} · {days}-day replay", "Historical simulation",
             f"{source} · {bars.index[-days]:%d %b %Y} to {bars.index[-1]:%d %b %Y} UTC · $1,000 starting cash")
+    st.caption(f"The model abstained on {scores.call.tail(days).eq('Abstain').sum()} of {days} days. "
+               "Sliders can tighten the model’s thresholds. Price exits still apply on abstentions.")
     st.caption("Each replay starts over. Signals use the previous close and fill at the next open. "
                "Risk checks use only daily opens and closes, so intraday moves can be missed. "
                "Replay settings never affect the private laptop account.")

@@ -51,11 +51,7 @@ def forecast_panel(result: Forecast, horizon: int, bars, crypto, demo, reference
     unit = "day" if crypto else "session"
     label = f"{horizon}-{unit} forecast" if not demo else f"{horizon}-session demo"
     target_time = date.strftime("%d %b %Y UTC") if crypto else f"After {horizon} {unit}{'s' if horizon > 1 else ''}"
-    diff = 100 * (p - result.baseline_probability)
-    comparison = (f"{abs(diff):.1f} percentage points {'above' if diff > 0 else 'below'}"
-                  if abs(diff) >= 0.05 else "in line with")
-    assessment = ("Near an even split" if abs(p - 0.5) < 0.05 else
-                  "Leans higher" if p >= 0.5 else "Leans flat or lower")
+    assessment = "Abstain · No forecast trade" if result.call == "Abstain" else f"{result.call} call"
     st.html(f"""
     <section class="ast-panel" aria-label="Forecast probability">
       <div class="ast-split">
@@ -66,12 +62,14 @@ def forecast_panel(result: Forecast, horizon: int, bars, crypto, demo, reference
         <div class="ast-big">{p:.1%}</div>
         <div class="ast-target">Estimated chance of {target}
           <b>{value}</b></div>
-        <div class="ast-track"><b style="width:{100*p:.3f}%"></b></div>
-        <div class="ast-split"><strong>Higher {p:.1%}</strong><span>Flat or lower {1-p:.1%}</span></div>
+        <div class="ast-track"><b style="width:{100*p:.3f}%"></b>
+          <i style="width:{100*result.flat_probability:.3f}%"></i></div>
+        <div class="ast-split"><strong>Higher {p:.1%}</strong>
+          <span>Flat {result.flat_probability:.1%}</span>
+          <span>Lower {result.down_probability:.1%}</span></div>
       </div>
       <div class="ast-note"><b>{assessment}</b><br>
-        The estimate is {comparison} the historical benchmark
-        of {result.baseline_probability:.1%} over {result.train_count:,} training examples.
+        {result.reason}. {result.latest.regime} volatility.
       </div>
     </section>
     """)

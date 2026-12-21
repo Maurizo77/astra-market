@@ -15,7 +15,7 @@ def fetch_fx(symbol: str) -> tuple[pd.DataFrame, str]:
         raise MarketDataError("Choose a market in BASE-QUOTE format.")
     base, quote = symbol.split("-")
     today = _today()
-    start = today - pd.Timedelta(days=1095)
+    start = today - pd.Timedelta(days=2310)
     params = {
         "base": base,
         "quotes": quote,
@@ -57,4 +57,4 @@ def fetch_fx(symbol: str) -> tuple[pd.DataFrame, str]:
     frame = frame.loc[(index >= start) & (index < today) & (index.dayofweek < 5)]
     if frame.empty:
         raise MarketDataError(f"No completed weekday rates available for {symbol}.")
-    return frame.sort_index(), "Frankfurter · daily reference rate"
+    return frame.sort_index().tail(1500), "Frankfurter · daily reference rate"

@@ -43,9 +43,10 @@ div[data-testid="stVerticalBlockBorderWrapper"], .st-key-prices, .st-key-record 
 .ast-panel .ast-date {font-size:.83rem; color:#c8dbe6}
 .ast-panel .ast-big {font-weight:620; font-size:3.9rem; letter-spacing:-3px; line-height:1.1; margin-top:1.25rem}
 .ast-panel .ast-target {color:#e2eff5; line-height:1.5; font-size:1rem; margin:.5rem 0 1.6rem}
-.ast-panel .ast-track {height:10px; background:#9db0cc; border-radius:6px; position:relative;margin:.5rem 0 .6rem}
+.ast-panel .ast-track {height:10px; background:#ea98a9; border-radius:6px; position:relative;margin:.5rem 0 .6rem; display:flex; overflow:hidden}
+.ast-panel .ast-track i {background:#b8cad6}
 .ast-panel .ast-track b {background:#5cdbc0; height:100%; display:block; border-radius:6px 0 0 6px}
-.ast-panel .ast-track::after {content:""; width:2px; position:absolute; left:50%; top:-3px; bottom:-3px; background:#fff}
+
 .ast-panel .ast-split {color:#dce7ef; font-size:.84rem}
 .ast-panel .ast-split strong {color:#7de7cc; font-weight:600}
 .ast-panel .ast-note {border-top:1px solid #406174; padding-top:1rem; margin-top:1.45rem; color:#c4d9e5; font-size:.87rem; line-height:1.55}

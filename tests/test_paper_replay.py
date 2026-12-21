@@ -41,6 +41,25 @@ class PaperReplayTests(unittest.TestCase):
         self.assertGreater(account.qty, 0)
         self.assertAlmostEqual(account.equity, account.cash + account.qty * 100)
 
+    def test_abstentions_are_shifted_to_the_next_open_and_keep_exits_active(self):
+        calls = pd.Series(["Abstain", "Higher", "Abstain", "Abstain"], index=self.dates[:-1])
+        probabilities = pd.Series([.88, .83, .20, .10], index=self.dates[:-1])
+        self.bars.loc[self.dates[-1], "close"] = 108.
+        account, marks, log = replay(self.bars, probabilities, 4, calls=calls)
+        self.assertEqual(log.reason.tolist(), ["Forecast entry", "Take profit"])
+        self.assertEqual(marks.reason.tolist(), [
+            "Model abstained", "Forecast entry", "Holding position", "Take profit",
+        ])
+        self.assertEqual(pd.to_datetime(log.time.iloc[0]), self.dates[2].tz_localize("UTC"))
+        self.assertEqual(account.qty, 0.)
+
+    def test_missing_or_invalid_calls_cannot_be_treated_as_trades(self):
+        calls = pd.Series("Higher", index=self.dates[:-1])
+        for bad in (calls.shift(-1), calls.iloc[:-1], calls.replace("Higher", "Maybe"),
+                    pd.concat([calls, calls.tail(1)])):
+            with self.assertRaises(ValueError):
+                replay(self.bars, self.probs, 4, calls=bad)
+
     def test_empty_ledger_and_comparable_buy_and_hold(self):
         self.bars.loc[self.dates[-2], "open"] = 80.0
         self.bars.loc[self.dates[-1], "close"] = 120.0
@@ -77,12 +96,13 @@ class PaperReplayTests(unittest.TestCase):
             {"open": prices + 0.1, "close": prices},
             index=pd.date_range("2023-01-01", periods=500),
         )
-        probs = run_forecast(bars, 1).predictions.probability
+        scores = run_forecast(bars, 1, kind="crypto").predictions
+        probs = scores.probability
         for length in (30, 90, 180):
             with self.subTest(days=length):
-                _, history, _ = replay(bars, probs, length)
+                _, history, _ = replay(bars, probs, length, calls=scores.call)
                 self.assertEqual(len(history), length)
                 np.testing.assert_allclose(history.probability, probs.tail(length))
         bars.iloc[-1, 1] *= 1.5
-        _, altered, _ = replay(bars, probs, 180)
+        _, altered, _ = replay(bars, probs, 180, calls=scores.call)
         pd.testing.assert_frame_equal(altered.iloc[:-1], history.iloc[:-1])

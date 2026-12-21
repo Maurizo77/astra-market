@@ -29,7 +29,8 @@ def _numbers(series: pd.Series) -> np.ndarray:
 
 
 def replay(
-    bars: pd.DataFrame, probabilities: pd.Series, days: int = 90, rules: Rules = Rules()
+    bars: pd.DataFrame, probabilities: pd.Series, days: int = 90, rules: Rules = Rules(),
+    calls: pd.Series | None = None,
 ) -> tuple[Account, pd.DataFrame, pd.DataFrame]:
     """Use forecasts indexed by signal day, with simulated fills the following day.
 
@@ -50,6 +51,14 @@ def replay(
     signals = probabilities.copy(deep=False)
     signals.index = _utc_dates(signals.index)
     p = _numbers(signals.reindex(dates[-days - 1:-1]))
+    abstain = np.zeros(days, dtype=bool)
+    if calls is not None:
+        decisions = calls.copy()
+        decisions.index = _utc_dates(decisions.index)
+        decisions = decisions.reindex(dates[-days - 1:-1])
+        if not decisions.isin(["Higher", "Lower", "Abstain"]).all():
+            raise ValueError("Each replay forecast needs a valid decision.")
+        abstain = decisions.eq("Abstain").to_numpy()
     if ((p < 0) | (p > 1)).any():
         raise ValueError("Forecast probabilities must be between 0 and 1.")
     opens = _numbers(bars.open.tail(days))
@@ -60,10 +69,12 @@ def replay(
     account = Account()
     hold_qty = account.cash / (1 + rules.fee) / (float(opens[0]) * (1 + rules.slippage))
     trades, history = [], []
-    for day, opening, closing, probability in zip(dates[-days:], opens, closes, p, strict=True):
+    for day, opening, closing, probability, skip in zip(
+            dates[-days:], opens, closes, p, abstain, strict=True):
         start = day.to_pydatetime()
         end = start + timedelta(hours=23, minutes=59, seconds=59)
-        account, at_open, reason = step(account, start, float(opening), float(probability), rules)
+        account, at_open, reason = step(account, start, float(opening), float(probability), rules,
+                                        abstain=bool(skip))
         account, at_close, _ = step(account, end, float(closing), None, rules)
         fills = [trade for trade in (at_open, at_close) if trade is not None]
         trades.extend(asdict(trade) for trade in fills)

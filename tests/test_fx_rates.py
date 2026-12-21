@@ -25,7 +25,7 @@ class FxRateTests(unittest.TestCase):
             dict(EUR_USD, date="2026-12-12"),
             dict(EUR_USD, date="2026-12-13"),
             dict(EUR_USD, date="2026-12-11", rate=1.09),
-            dict(EUR_USD, date="2023-12-15"),
+            dict(EUR_USD, date="2020-08-19"),
         ]
         rates, provider = fetch_fx("EUR-USD")
         self.assertIn("Frankfurter", provider)
@@ -37,7 +37,7 @@ class FxRateTests(unittest.TestCase):
         self.assertEqual(get.call_args.args[0], "https://api.frankfurter.dev/v2/rates")
         self.assertEqual(
             get.call_args.kwargs["params"],
-            {"base": "EUR", "quotes": "USD", "from": "2023-12-18", "to": "2026-12-16"},
+            {"base": "EUR", "quotes": "USD", "from": "2020-08-20", "to": "2026-12-16"},
         )
         self.assertFalse(get.call_args.kwargs["allow_redirects"])
         self.assertTrue(get.call_args.kwargs["timeout"])

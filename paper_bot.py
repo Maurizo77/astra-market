@@ -12,6 +12,8 @@ from threading import Event
 import pandas as pd
 
 from forecast import run_forecast
+from history_audit import audit_history, record_forecast
+from pipeline import context_for
 from market_data import MarketDataError, fetch_daily
 from paper_engine import Account, Rules, step
 from spot import QuoteError, fetch_quote
@@ -49,6 +51,10 @@ def initialize(path=DB):
             probability REAL, feed TEXT DEFAULT '', generation INTEGER DEFAULT 0)""")
         db.execute("INSERT OR IGNORE INTO wallet(id,account) VALUES(1,?)",
                    (json.dumps(asdict(Account())),))
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(wallet)")}
+        if "signal_call" not in columns:
+            db.execute("ALTER TABLE wallet ADD COLUMN signal_call TEXT DEFAULT ''")
+            db.execute("ALTER TABLE wallet ADD COLUMN signal_reason TEXT DEFAULT ''")
         db.execute("""CREATE TABLE IF NOT EXISTS observations (
             time TEXT PRIMARY KEY, price REAL, provider TEXT, probability REAL,
             equity REAL, cash REAL, qty REAL, reason TEXT, trade TEXT)""")
@@ -83,13 +89,24 @@ def request(action, path=DB):
         db.execute("UPDATE wallet SET mode=?,due=0,generation=generation+1", (mode,))
 
 
-def _signal(state, today):
-    if state["signal_day"] == today.isoformat():
-        return state["probability"], state["feed"]
+def _signal(state, today, path):
+    if state["signal_day"] == today.isoformat() and state["signal_call"]:
+        return state["probability"], state["feed"], state["signal_call"], state["signal_reason"]
     bars, provider = fetch_daily(SYMBOL)
-    if bars.index[-1].date() != today - timedelta(days=1):
+    if (bars.index[-1].date() != today - timedelta(days=1)
+            or audit_history(bars, True, today=today).missing):
         raise MarketDataError("Missing completed UTC close.")
-    return run_forecast(bars, 1).probability, provider
+    context, _ = context_for(SYMBOL)
+    result = run_forecast(bars, 1, context, "crypto")
+    reason = result.reason
+    if not result.context_used:
+        reason += " · Price features only"
+    try:
+        record_forecast(SYMBOL, provider, bars, 1, result, channel="paper",
+                        path=Path(path).with_name("history.sqlite3"), now=now())
+    except (OSError, sqlite3.Error, ValueError):
+        reason += " · History could not be saved"
+    return result.probability, provider, result.call, reason
 
 
 def cycle(path=DB):
@@ -104,10 +121,11 @@ def cycle(path=DB):
         token = state["generation"] + 1
         db.execute("UPDATE wallet SET due=?,generation=?", (started.timestamp() + 90, token))
     problem = ""
+    signal_call, signal_reason = "", ""
     probability, feed = None, ""
     if state["mode"] != "exit":
         try:
-            probability, feed = _signal(state, started.date())
+            probability, feed, signal_call, signal_reason = _signal(state, started.date(), path)
         except (MarketDataError, ValueError):
             problem = "Daily signal unavailable. New entries are disabled. Price exits still run."
     try:
@@ -133,6 +151,7 @@ def cycle(path=DB):
             account, trade, reason = step(
                 account, quote.timestamp, quote.price, probability, RULES,
                 allow_entry=mode == "auto", force_exit=mode == "exit",
+                abstain=signal_call == "Abstain",
             )
             db.execute("""INSERT INTO observations
                 (time,price,provider,probability,equity,cash,qty,reason,trade)
@@ -143,7 +162,9 @@ def cycle(path=DB):
             if mode == "exit":
                 mode = "pause"
         if probability is not None:
-            db.execute("UPDATE wallet SET signal_day=?,probability=?,feed=?", (day, probability, feed))
+            db.execute("""UPDATE wallet SET signal_day=?,probability=?,feed=?,
+                          signal_call=?,signal_reason=?""",
+                       (day, probability, feed, signal_call, signal_reason))
         db.execute("""UPDATE wallet SET account=?,mode=?,due=?,checked=?,error=?""",
                    (json.dumps(asdict(account)), mode, checked.timestamp() + (60 if problem else INTERVAL),
                     checked.isoformat(), problem))

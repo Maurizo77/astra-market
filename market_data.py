@@ -87,18 +87,18 @@ def parse_csv(data: bytes) -> pd.DataFrame:
 
 
 def _request(url: str, **params):
-    response = requests.get(url, params=params, timeout=(3, 5), allow_redirects=False)
+    response = requests.get(url, params=params, timeout=(6, 12), allow_redirects=False)
     response.raise_for_status()
     return response.json()
 
 
-def _bitstamp(symbol: str, today: pd.Timestamp) -> pd.DataFrame:
+def _bitstamp_page(symbol, today, **params):
     pair = symbol.replace("-", "").lower()
     data = _request(
         f"https://www.bitstamp.net/api/v2/ohlc/{pair}/",
         step=86400,
-        limit=720,
         exclude_current_candle="true",
+        **params,
     )["data"]
     if data["pair"] != symbol.replace("-", "/") or not isinstance(data["ohlc"], list):
         raise ValueError("Unexpected Bitstamp market or candle format")
@@ -107,6 +107,30 @@ def _bitstamp(symbol: str, today: pd.Timestamp) -> pd.DataFrame:
     frame.index = pd.to_datetime(seconds, unit="s")
     # Keep yesterday even when the exchange already removed today's open candle.
     return frame.loc[frame.index < today, list(_FIELDS)]
+
+
+def _bitstamp(symbol: str, today: pd.Timestamp) -> pd.DataFrame:
+    latest = _bitstamp_page(symbol, today, limit=1000)
+    if len(latest) < 999:
+        return latest
+    # Preserve a full 720-session rolling window, OOS calibration and gate
+    # history even at the oldest displayed test date. Verify the page join.
+    try:
+        boundary = latest.index.min()
+        end = int((boundary + pd.Timedelta(days=5)).tz_localize("UTC").timestamp())
+        old = _bitstamp_page(symbol, today, limit=520, end=end)
+        overlap = latest.index.intersection(old.index)
+        if (not len(overlap) or not np.allclose(
+                latest.loc[overlap].close.astype(float), old.loc[overlap].close.astype(float),
+                rtol=1e-9, atol=0)):
+            return latest
+        earlier = _validate(old.loc[old.index < boundary])
+        dates = pd.date_range(end=boundary-pd.Timedelta(days=1), periods=len(earlier))
+        if earlier.index.equals(dates) and (earlier.volume > 0).all():
+            return pd.concat([earlier, latest]).sort_index().tail(1500)
+    except (requests.RequestException, ValueError, TypeError, KeyError, OverflowError):
+        pass
+    return latest
 
 
 def _kraken(symbol: str, today: pd.Timestamp) -> pd.DataFrame:
@@ -134,8 +158,8 @@ def _coinbase(symbol: str, today: pd.Timestamp) -> pd.DataFrame:
     # include the end boundary, so retain exactly each half-open interval.
     pages = []
     end = today
-    for _ in range(3):
-        start = end - pd.Timedelta(days=240)
+    for _ in range(6):
+        start = end - pd.Timedelta(days=250)
         rows = _request(
             f"https://api.exchange.coinbase.com/products/{symbol}/candles",
             granularity=86400,
