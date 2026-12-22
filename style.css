@@ -41,16 +41,25 @@ div[data-testid="stVerticalBlockBorderWrapper"], .st-key-prices, .st-key-record 
 }
 .ast-label {color:#acccda; font-size:.71rem; letter-spacing:1.6px; font-weight:700}
 .ast-panel .ast-date {font-size:.83rem; color:#c8dbe6}
-.ast-panel .ast-big {font-weight:620; font-size:3.9rem; letter-spacing:-3px; line-height:1.1; margin-top:1.25rem}
-.ast-panel .ast-target {color:#e2eff5; line-height:1.5; font-size:1rem; margin:.5rem 0 1.6rem}
-.ast-panel .ast-track {height:10px; background:#ea98a9; border-radius:6px; position:relative;margin:.5rem 0 .6rem; display:flex; overflow:hidden}
-.ast-panel .ast-track i {background:#b8cad6}
-.ast-panel .ast-track b {background:#5cdbc0; height:100%; display:block; border-radius:6px 0 0 6px}
-
-.ast-panel .ast-split {color:#dce7ef; font-size:.84rem}
-.ast-panel .ast-split strong {color:#7de7cc; font-weight:600}
-.ast-panel .ast-note {border-top:1px solid #406174; padding-top:1rem; margin-top:1.45rem; color:#c4d9e5; font-size:.87rem; line-height:1.55}
-.ast-panel .ast-note b {color:white}
+.ast-panel .ast-split {flex-wrap:wrap; margin-bottom:.85rem}
+.ast-panel .ast-target {color:#c4d9e5; line-height:1.45; font-size:.87rem; margin-top:.55rem}
+.ast-direction {display:grid; grid-template-columns:3.6rem 1fr 5.5rem; align-items:center;
+    column-gap:.7rem; min-height:3rem; font-size:1rem}
+.ast-direction b {text-align:right; font-size:1.36rem; font-weight:620; color:var(--bar)}
+.ast-rise {--bar:#76e5c8}
+.ast-flat {--bar:#d3e0ec}
+.ast-fall {--bar:#ffabb9}
+.ast-direction .ast-track {height:9px; border-radius:6px; background:#ffffff22; overflow:hidden}
+.ast-direction .ast-track i {height:100%; border-radius:6px; display:block; background:var(--bar)}
+.ast-panel .ast-note {border-top:1px solid #406174; padding-top:.85rem; margin-top:1rem;
+    color:#c4d9e5; font-size:.87rem; line-height:1.55}
+.ast-panel .ast-note b {color:white; font-size:1.08rem}
+.ast-outlook {border:1px solid #dfe6ed; background:#fff; padding:0 1.3rem .5rem; border-radius:18px}
+.ast-facts {display:grid; grid-template-columns:1fr 1.1fr 1.4fr; gap:1rem;
+    padding:1rem 0; border-bottom:1px solid #e7edf2}
+.ast-fact {min-width:0; overflow-wrap:anywhere}
+.ast-fact .ast-value {font-size:1.25rem; font-weight:650; letter-spacing:-.35px; margin-top:.28rem}
+.ast-fact .ast-caption {margin-top:.15rem}
 .ast-stat {font-size:1.62rem; font-weight:630; letter-spacing:-.7px; margin:.1rem 0}
 .ast-kicker {color:#536a7b; font-size:.84rem; font-weight:520}
 .ast-foot {font-size:.82rem; color:#516c7e; line-height:1.55; margin:.35rem 0}
@@ -81,4 +90,7 @@ div[data-testid="stVerticalBlockBorderWrapper"], .st-key-prices, .st-key-record 
     .ast-brand .ast-meta {display:none}
     .ast-panel {min-height:auto; padding:1.3rem}
     .ast-price {font-size:1.7rem}
+    .ast-facts {grid-template-columns:1fr 1fr}
+    .ast-fact:last-child {grid-column:1 / -1}
+    .ast-fact .ast-value {font-size:1.1rem}
 }

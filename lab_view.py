@@ -84,8 +84,10 @@ def _results(test, symbol, horizon, crypto, day):
                  "member the same weight. Adaptive blend uses the last 60 eligible results with a "
                  "30-session half-life. Regime blend gives double importance to matches on both trend "
                  "and volatility. The price control and sentiment variant are separate comparisons.")
-        st.write("Astra and the challengers need at least 55% confidence and a prior advantage over "
-                 "both benchmarks in similar volatility. Repeat and Drift take every directional signal. "
+        st.write("Astra and the challengers need at least 55% directional probability and a prior advantage over "
+                 "both benchmarks in similar volatility. Astra also applies the uncertainty filter. "
+                 "Individual challenger rows are research estimates without that filter. "
+                 "Repeat and Drift take every directional signal. "
                  "The download includes two-sided tests of log loss with overlap-adjusted errors. "
                  "These exploratory tests have no correction for multiple comparisons.")
     export = metrics.merge(latest, on="model").assign(

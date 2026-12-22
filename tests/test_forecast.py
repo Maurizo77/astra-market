@@ -136,10 +136,17 @@ class ForecastTests(unittest.TestCase):
         self.assertEqual(first.probability, second.probability)
         pd.testing.assert_frame_equal(first.predictions, second.predictions)
         p = first.predictions
-        self.assertEqual(set(p.call), {"Higher", "Lower", "Abstain"})
+        # A test period may have no reliable examples of one direction.
+        self.assertTrue(set(p.call) <= {"Higher", "Lower", "Abstain"})
+        self.assertIn("Abstain", set(p.call))
+        self.assertTrue(p.loc[p.uncertainty.eq("High"), "call"].eq("Abstain").all())
         self.assertTrue(p.loc[p.call == "Higher", "probability"].ge(.55).all())
         self.assertTrue(p.loc[p.call == "Lower", "down_probability"].ge(.55).all())
         active = p[p.call != "Abstain"]
+        self.assertFalse(active.empty)
+        self.assertTrue(active.confidence_n.ge(10).all())
+        self.assertTrue(active.confidence.ge(.55).all())
+        self.assertTrue(active.probability_gap.ge(.10 - 1e-12).all())
         self.assertTrue(active.log_loss_edge.gt(.005).all())
         self.assertTrue(active.regime_n.ge(18).all())
 

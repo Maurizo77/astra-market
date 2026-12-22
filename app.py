@@ -14,11 +14,12 @@ from automatic import AUTO, CLASSIC, automatic_forecast
 from model_lab import minimum_rows
 from evaluation import evaluate
 from history_audit import audit_history, record_forecast
-from forecast import HORIZONS, EXPERTS, MIN_RELIABILITY, reliability_text, run_forecast
+from forecast import HORIZONS, EXPERTS, reliability_text, run_forecast
 from market_data import SYMBOLS, MarketDataError, fetch_daily, parse_csv
 from markets import FOREX, METALS, REFERENCES, load_reference
 from paper_view import account_view, private_mode, replay_view
-from visuals import forecast_panel, masthead, price_chart, price_heading
+from visuals import forecast_panel, masthead, outlook_panel, price_chart, price_heading
+from reports import movement_review, reports_view
 
 
 COINS = dict(zip(SYMBOLS, ("Bitcoin", "Ethereum", "Solana", "XRP", "Cardano", "Litecoin"), strict=True))
@@ -106,7 +107,10 @@ def forecast_market(bars, dataset, horizon):
         context, notes = pipeline.context_for(dataset)
         result = cached_forecast(bars, horizon, context, kind)
     if quality and quality.stale:
-        result = replace(result, call="Abstain", reason="Feed delay · wait for an updated price")
+        reason = "Feed delay · wait for an updated price"
+        latest = result.latest.copy()
+        latest["call"], latest["reason"] = "Abstain", reason
+        result = replace(result, call="Abstain", reason=reason, latest=latest)
     return result, quality, notes
 
 
@@ -131,9 +135,10 @@ def performance_panel(report, scores):
         stat("Probability error · Brier score", fmt(report.astra.brier, ".4f"),
              f"Repeat {report.repeat.brier:.4f} · Drift {report.drift.brier:.4f}")
     st.caption(f"Outcomes from {scores.outcome_date.min():%d %b %Y} to {scores.outcome_date.max():%d %b %Y}. "
-               f"Astra abstained {len(scores)-report.calls} times. A dash means the measure is unavailable.")
+               f"The strategy abstained {len(scores)-report.calls} times. A dash means the measure is unavailable.")
     if report.calls < 30:
         st.info("Fewer than 30 directional calls. Treat their accuracy and simulated returns with caution.")
+    movement_review(scores)
     alternatives = {"Astra": report.astra, "Repeat": report.repeat, "Drift": report.drift}
     with st.expander("Probability quality and benchmark tests", expanded=True):
         table = []
@@ -203,11 +208,33 @@ def show_results(result, bars, horizon, dataset, provider, quality, notes):
                 st.caption("Multi-session forecasts overlap. The confidence tests allow for shared outcomes.")
             if dataset in REFERENCES:
                 st.caption("Daily reference rates may be revised. Results use the price history available today.")
-        if automatic:
-            with detail:
+        with detail:
+            st.markdown("**How Astra estimates price moves**")
+            st.write("The model estimates the average gain on rising sessions and the average loss "
+                     "on falling sessions over the selected horizon. It weights those moves by today's "
+                     "probabilities. Flat means zero change. Move size ignores the sign, while expected "
+                     "change includes it. The price range covers the middle 80% of the estimated distribution.")
+            row = result.latest
+            st.caption(f"Current sample · {row.move_scope} · {int(row.move_n)} matching moves. "
+                       "Astra looks back up to 365 resolved moves. It prefers matching trend and volatility, "
+                       "then volatility alone, then all conditions. Broader history helps when examples are scarce.")
+            if row.up_sample and row.down_sample:
+                st.caption(f"Average if higher {row.mean_gain:+.2%} · Average if lower {row.mean_loss:+.2%}. "
+                           "The implied price is a probability-weighted average before costs.")
+            else:
+                st.warning("One direction has no historical examples. Its size is treated as zero. "
+                           "The estimate is incomplete and no signal can be issued.")
+            st.markdown("**When Astra withholds a signal**")
+            st.write("High uncertainty always blocks forecast-driven trades. Astra checks for a volatility "
+                     "surge, a lead below 10 percentage points, a top probability or reliability below 55%, "
+                     "too few examples, or a conflict between the likely direction and expected change. "
+                     "An otherwise clear direction can still fail the benchmark or data checks.")
+            st.caption("Trend compares 8- and 21-session exponential averages. High volatility means the "
+                       "14-session measure exceeds the 60-session measure. A surge starts at 1.6 times that "
+                       "measure. Reliability uses similar prior forecasts and is pulled toward 50% for small samples.")
+            if automatic:
                 selection_panel(result)
-        else:
-            with detail:
+            else:
                 classic_panel(result, scores, dataset)
         with history:
             history_panel(scores, automatic, dataset, provider, horizon)
@@ -258,6 +285,12 @@ def history_panel(scores, automatic, dataset, provider, horizon):
         "Flat": scores.flat_probability.map("{:.1%}".format),
         "Lower": scores.down_probability.map("{:.1%}".format),
         "Actual move": scores.forward_return.map("{:+.3%}".format),
+        "Expected size": scores.expected_move.map("{:.2%}".format),
+        "Expected change": scores.expected_return.map("{:+.2%}".format),
+        "Estimated range": [f"{low:+.2%} to {high:+.2%}" for low, high in
+                            zip(scores.return_p10, scores.return_p90, strict=True)],
+        "Regime": scores.trend_state + " · " + scores.regime,
+        "Uncertainty": scores.uncertainty,
         "Most likely": scores.forecast_class.map({-1: "Lower", 0: "Flat", 1: "Higher"}),
         "Class result": np.where(scores.correct, "Correct", "Miss"),
         "Decision reason": scores.reason,
@@ -315,7 +348,6 @@ def main():
     elif page == "Paper replay":
         replay_view(load_market, forecast_market, select_market)
     elif page in ("Customers", "Reports"):
-        from reports import reports_view
         if page == "Customers":
             from customer_view import customer_panel
             customer_panel(private_mode(), lambda pro: reports_view(
@@ -405,10 +437,9 @@ def forecast_view(page="Forecasts"):
         price_chart(bars, len(bars) if period == "All" else int(period), view == "Candles", crypto, reference)
     with right:
         forecast_panel(result, horizon, bars, crypto, demo, reference)
-    confidence = reliability_text(latest.confidence, latest.confidence_n)
-    st.caption(f"Reliability of the most likely outcome · {confidence} · "
-               f"{int(latest.confidence_n)} comparable earlier forecasts. A score requires at least "
-               f"{MIN_RELIABILITY} examples. It measures forecast accuracy. A correct call can still lose money.")
+    outlook_panel(result, bars, crypto, reference)
+    if latest.uncertainty_reason and latest.uncertainty_reason != result.reason:
+        st.caption(f"Why uncertainty is high · {latest.uncertainty_reason}.")
     show_results(result, bars, horizon, dataset, provider, quality, notes)
 
 

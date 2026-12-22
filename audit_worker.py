@@ -5,7 +5,8 @@ import sqlite3
 
 import pandas as pd
 
-from history_audit import HISTORY_DB, _quotes, _settle, _tables, _utc, audit_history
+from history_audit import (HISTORY_DB, _DETAILS, _quotes, _score_outcomes, _settle, _tables,
+                           _utc, audit_history)
 from market_data import SYMBOLS, fetch_daily, MarketDataError
 from markets import REFERENCES, load_reference
 
@@ -63,18 +64,14 @@ def issued_report(path=HISTORY_DB):
         return pd.DataFrame()
     with closing(sqlite3.connect(path, timeout=5)) as db:
         _tables(db)
-        rows = pd.read_sql_query("""SELECT symbol,channel,horizon,origin,issued_utc,provider,reference,
-            selected_model,call,reason,confidence,confidence_n,excluded_models,
+        rows = pd.read_sql_query(f"""SELECT symbol,channel,horizon,origin,issued_utc,provider,reference,
+            call,reason,{','.join(_DETAILS)},
             down_probability,flat_probability,probability,outcome_date,outcome_close,resolved_utc
             FROM forecasts ORDER BY issued_utc DESC""", db)
+    _score_outcomes(rows)
     if rows.empty:
         return rows
-    # SQLite returns an object column of None while every forecast is pending.
-    rows["outcome_close"] = pd.to_numeric(rows.outcome_close)
     outcomes = rows.outcome_close.notna()
-    rows["actual"] = pd.Series("Flat", index=rows.index, dtype="string").where(outcomes)
-    rows.loc[rows.outcome_close.gt(rows.reference), "actual"] = "Higher"
-    rows.loc[rows.outcome_close.lt(rows.reference), "actual"] = "Lower"
     rows["predicted"] = rows[["down_probability", "flat_probability", "probability"]].idxmax(axis=1).map(
         {"down_probability":"Lower", "flat_probability":"Flat", "probability":"Higher"})
     rows["correct"] = rows.predicted.eq(rows.actual).astype("boolean").where(outcomes)

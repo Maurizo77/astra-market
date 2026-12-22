@@ -153,7 +153,8 @@ def _explain(rules: Rules):
         "mark closes the position and blocks entries until the next UTC day. Prices can jump past a limit "
         "between checks.\n\n"
         "**Abstain** · No forecast-driven trades. Manual and price exits remain active. "
-        "A call requires at least 55% confidence and a recent advantage over both benchmarks.\n\n"
+        "A call requires at least 55% directional probability and historical reliability, "
+        "a recent advantage over both benchmarks and a passing uncertainty check.\n\n"
         f"**Costs** · Each fill assumes a {rules.fee:.2%} fee and {rules.slippage:.2%} adverse price movement. "
         "These are example settings. No exchange orders are sent."
     )

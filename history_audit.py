@@ -13,6 +13,15 @@ from market_data import SYMBOLS
 
 HISTORY_DB = Path(__file__).resolve().parent / "local" / "history.sqlite3"
 
+# Nullable additions to the original ledger. Older issues keep their actual
+# recorded fields, even when they are revisited after a model upgrade.
+_DETAILS = {
+    "selected_model": "TEXT", "confidence": "REAL", "confidence_n": "INTEGER",
+    "excluded_models": "TEXT", "expected_move": "REAL", "expected_return": "REAL",
+    "return_p10": "REAL", "return_p90": "REAL", "probability_gap": "REAL",
+    "move_n": "INTEGER", "uncertainty": "TEXT", "trend_state": "TEXT", "regime": "TEXT",
+}
+
 
 @dataclass(frozen=True)
 class Quality:
@@ -82,10 +91,32 @@ def _tables(db):
         outcome_date TEXT, outcome_close REAL,
         resolved_utc TEXT, PRIMARY KEY (symbol, channel, horizon, origin))""")
     columns = {row[1] for row in db.execute("PRAGMA table_info(forecasts)")}
-    for name, data_type in (("selected_model", "TEXT"), ("confidence", "REAL"),
-                            ("confidence_n", "INTEGER"), ("excluded_models", "TEXT")):
+    for name, data_type in _DETAILS.items():
         if name not in columns:
             db.execute(f"ALTER TABLE forecasts ADD COLUMN {name} {data_type}")
+
+
+def _forecast_details(row):
+    """Store native SQLite scalars. NumPy integer scalars can otherwise become blobs."""
+    defaults = {"selected_model": "Astra", "excluded_models": ""}
+    details = {}
+    for name, kind in _DETAILS.items():
+        value = row.get(name, defaults.get(name))
+        if pd.isna(value):
+            details[name] = None
+        elif kind == "TEXT":
+            details[name] = str(value)
+        else:
+            value = float(value)
+            if not np.isfinite(value) or (kind == "INTEGER" and (not value.is_integer() or value < 0)):
+                raise ValueError(f"Invalid forecast field {name}.")
+            details[name] = int(value) if kind == "INTEGER" else value
+    low, high = details["return_p10"], details["return_p90"]
+    if low is not None and high is not None and low > high:
+        raise ValueError("The forecast range is reversed.")
+    if details["expected_move"] is not None and details["expected_move"] < 0:
+        raise ValueError("Expected absolute movement cannot be negative.")
+    return details
 
 
 def _quotes(db, symbol, provider, now, prices):
@@ -133,17 +164,33 @@ def _settle(db, symbol, provider, now, prices):
                       WHERE rowid=?""", (session, prices[session], now, rowid))
 
 
+def _score_outcomes(frame):
+    """Score the frozen reference and first outcome, even for an abstention."""
+    # SQLite returns object columns of None for entirely absent fields.
+    for name in ("reference", "outcome_close", *_DETAILS):
+        kind = _DETAILS.get(name, "REAL")
+        if kind != "TEXT":
+            frame[name] = pd.to_numeric(frame[name]).astype("Int64" if kind == "INTEGER" else float)
+    delta = frame.outcome_close - frame.reference
+    labels = np.select([delta > 0, delta < 0], ["Higher", "Lower"], default="Flat")
+    frame["actual"] = pd.Series(labels, index=frame.index).where(delta.notna())
+    realized = delta / frame.reference
+    frame["realized_return"] = realized
+    frame["absolute_move_error"] = (realized.abs() - frame.expected_move).abs()
+    lower, upper = frame.return_p10, frame.return_p90
+    # Inclusive boundaries tolerate roundoff from equivalent return formulas.
+    inside = realized.between(lower - 1e-12, upper + 1e-12)
+    frame["in_range"] = inside.astype("boolean").where(
+        realized.notna() & lower.notna() & upper.notna())
+
+
 def _issued(db, symbol, horizon):
     frame = pd.read_sql_query("""SELECT * FROM forecasts WHERE symbol=? AND horizon=?
         ORDER BY issued_utc DESC""", db, params=(symbol, horizon))
-    settled = frame.outcome_close.notna()
-    delta = frame.outcome_close - frame.reference
-    labels = np.select([delta > 0, delta < 0], ["Higher", "Lower"], default="Flat")
-    frame["forward_return"] = pd.to_numeric(delta / frame.reference)
-    frame["actual"] = pd.Series(labels).where(settled)
+    _score_outcomes(frame)
+    frame["forward_return"] = frame.realized_return  # Keep the original export column.
     frame["correct"] = (frame.call == frame.actual).astype("boolean").where(
-        settled & frame.call.isin(["Higher", "Lower"])
-    )
+        frame.actual.notna() & frame.call.isin(["Higher", "Lower"]))
     return frame
 
 
@@ -173,10 +220,7 @@ def record_forecast(symbol, provider, bars, horizon, result, *, path=HISTORY_DB,
         raise ValueError("Unexpected forecast call.")
     context = ", ".join(getattr(result, "context_used", ()))
     reason = str(getattr(result, "reason", ""))
-    info = getattr(result, "latest", {})
-    selection = (info.get("selected_model", "Astra"), info.get("confidence"),
-                 int(info["confidence_n"]) if "confidence_n" in info else None,
-                 info.get("excluded_models", ""))
+    details = _forecast_details(getattr(result, "latest", {}))
     prices = dict(zip(bars.index.strftime("%Y-%m-%d"), bars.close.astype(float), strict=True))
     origin = next(reversed(prices))
     seen = stamp.isoformat(timespec="microseconds")
@@ -188,13 +232,14 @@ def record_forecast(symbol, provider, bars, horizon, result, *, path=HISTORY_DB,
         changes = _quotes(db, symbol, provider, seen, prices)
         _settle(db, symbol, provider, seen, prices)
         if not quality.stale:
-            db.execute("""INSERT OR IGNORE INTO forecasts
-                (symbol,channel,horizon,origin,issued_utc,provider,reference,
-                 probability,flat_probability,down_probability,call,reason,context_used,
-                 selected_model,confidence,confidence_n,excluded_models)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (symbol, channel, int(horizon), origin, seen, provider, prices[origin],
-                 *p.tolist(), str(result.call), reason, context, *selection))
+            fields = dict(symbol=symbol, channel=channel, horizon=int(horizon), origin=origin,
+                          issued_utc=seen, provider=provider, reference=prices[origin],
+                          probability=float(p[0]), flat_probability=float(p[1]),
+                          down_probability=float(p[2]), call=str(result.call), reason=reason,
+                          context_used=context, **details)
+            # Only fixed column names from the schema are interpolated.
+            db.execute(f"INSERT OR IGNORE INTO forecasts ({','.join(fields)}) "
+                       f"VALUES ({','.join(':'+name for name in fields)})", fields)
         forecasts = _issued(db, symbol, int(horizon))
     current = forecasts[(forecasts.channel == channel) & (forecasts.origin == origin)]
     note = ""
@@ -203,7 +248,10 @@ def record_forecast(symbol, provider, bars, horizon, result, *, path=HISTORY_DB,
     elif not current.empty:
         first = current.iloc[0]
         old = [first.probability, first.flat_probability, first.down_probability]
-        if (first.provider != provider or first.reference != prices[origin]
+        different_details = any(
+            (None if pd.isna(first[name]) else first[name]) != value
+            for name, value in details.items())
+        if (different_details or first.provider != provider or first.reference != prices[origin]
                 or first.context_used != context or first.reason != reason
                 or first.call != result.call or not np.allclose(old, p, rtol=0, atol=1e-9)):
             note = " This rerun differs. The first forecast is preserved."

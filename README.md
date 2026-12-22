@@ -18,6 +18,18 @@ A Streamlit research app for estimating the chance that a price or reference rat
 | Customers | Sign in, create an account or request 30 days of Pro reports. See the [customer and owner guide](CUSTOMER.md). There is no charge or automatic renewal. |
 | Paper account | On the laptop, use **Paper strategy** to choose the model for the virtual BTC account. Switching preserves your position, cash, risk limits and pause setting. No other page changes the worker's strategy. |
 
+### Reading the forecast
+
+**Higher, Flat and Lower** sum to 100% before rounding. Flat means the price is unchanged at the forecast horizon. The chart uses the latest completed close or published reference rate as the starting price.
+
+**Expected move size** is the probability-weighted average size of a move in either direction. **Expected change** includes the sign. For example, a 50% probability of gaining 2% and a 50% probability of losing 2% imply a 2% average size and zero expected change. The implied price multiplies the starting price by one plus expected change. The estimated price range runs from the 10th to the 90th percentile. Actual coverage can differ from 80%. Open **Track record** or **Reports** to check coverage and average size error, including the dates Astra withheld a signal.
+
+Both forecast strategies estimate gain and loss sizes separately over the chosen 1, 3 or 7 sessions. Each origin looks back at up to 365 earlier returns whose ending dates strictly precede it. A trend is rising or falling when the gap between the 8- and 21-session exponential averages exceeds one trailing 14-session standard deviation of log returns. Otherwise it is sideways. Volatility is high when its 14-session measure exceeds the trailing 60-session measure.
+
+The size estimate uses observations with matching trend and volatility if there are at least 36, then the same volatility, then all conditions. Each direction borrows the equivalent of 12 observations from all earlier moves of that sign in the window. The direction probabilities set the weights of these two distributions and an exact zero for flat. A missing direction contributes zero size and prevents a signal. The range describes prices at the end of the horizon. It does not estimate the highest or lowest price along the way.
+
+**High uncertainty** withholds a signal if the leading outcome has under 55% probability or leads by less than 10 percentage points, reliability is below 55% or has fewer than 10 comparisons, or short-term volatility reaches 1.6 times its 60-session level. It also applies with fewer than 36 matching moves after broadening the sample, fewer than six gains or six losses in the whole window, an average change that conflicts with the favored direction, or a missing majority in Auto select. **Lower** requires a lead of at least 25 points and reliability of at least 60% from 20 or more comparisons. Remaining cases are **Moderate**. These are research thresholds. Even a lower-uncertainty forecast can fail the benchmark, flat-market or data-quality checks.
+
 ### Automatic selection
 
 **Astra** remains the default. **Auto select** is experimental. It ranks Astra, the probability estimates from Repeat and Drift, EMA, Random Forest, LSTM, XGBoost, LightGBM and CatBoost. The six additional models refit monthly with the price, calendar and EMA features described in Model lab. Only Astra uses the extra market context. The sentiment experiment stays in the lab.

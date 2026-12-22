@@ -6,12 +6,13 @@ import numpy as np
 import pandas as pd
 from scipy.special import expit, ndtr, softmax
 
+from outlook import MIN_RELIABILITY, add_outlook
+
 MIN_BARS = 250
 HORIZONS = (1, 3, 7)
 WINDOWS = (180, 365, 720)
 WARMUP = 21
 MEMORY = 90
-MIN_RELIABILITY = 10
 # Both the original directional logit and the context models enter the pool.
 EXPERTS = ("Price logit", "180 sessions", "365 sessions", "720 sessions", "Repeat", "Drift")
 CLASSES = ("Lower", "Flat", "Higher")
@@ -270,7 +271,8 @@ def run_forecast(bars: pd.DataFrame, horizon: int = 1, context=None, kind="custo
     for i, name in enumerate(EXPERTS):
         out["weight_"+name] = weights[:, i]
         out["loss_"+name] = _losses(experts[:, i:i+1], labels[origins])[:, 0]
-    scores = out.loc[x.index[first]:x.index[-h-1]].copy()
+    out = add_outlook(close, h, out.loc[x.index[first]:])
+    scores = out.loc[:x.index[-h-1]].copy()
     scores["forecast_class"] = np.argmax(probs[origins>=first][:-h], axis=1)-1
     scores["actual"] = labels[first:-h]
     scores["forward_return"] = moves[first:-h]
@@ -279,5 +281,5 @@ def run_forecast(bars: pd.DataFrame, horizon: int = 1, context=None, kind="custo
     used = tuple(context.columns[context.reindex([close.index[-1]]).notna().iloc[0]]) if (
         context is not None and not context.empty) else ()
     return Forecast(float(probs[-1, 2]), float(probs[-1, 1]), float(probs[-1, 0]),
-                    calls[-1], reason[-1], scores, latest, pd.Series(weights[-1], index=EXPERTS),
+                    latest.call, latest.reason, scores, latest, pd.Series(weights[-1], index=EXPERTS),
                     int(min(WINDOWS[-1], cut[-1])), used)

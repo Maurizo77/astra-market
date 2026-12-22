@@ -1,10 +1,12 @@
 """Presentation helpers. HTML fragments only receive controlled labels and numbers."""
 
+from html import escape
+
 import altair as alt
 import pandas as pd
 import streamlit as st
 
-from forecast import Forecast
+from forecast import Forecast, MIN_RELIABILITY, reliability_text
 
 
 def masthead() -> None:
@@ -42,8 +44,22 @@ def price_heading(bars, title, pair, source, crypto, reference=None):
     """)
 
 
+def _direction(label, probability, tone):
+    if 0 < probability < .001:
+        percent = "&lt;0.1%"
+    elif .999 < probability < 1:
+        percent = "&gt;99.9%"
+    else:
+        percent = f"{probability:.1%}"
+    return f"""
+      <div class="ast-direction ast-{tone}">
+        <span>{label} </span>
+        <div class="ast-track" aria-hidden="true"><i style="width:{probability:.4%}"></i></div>
+        <b>{percent}</b>
+      </div>"""
+
+
 def forecast_panel(result: Forecast, horizon: int, bars, crypto, demo, reference=None):
-    p = result.probability
     price = bars.close.iloc[-1]
     value = reference.display(price) if reference else quote(price, crypto)
     target = "a reference rate above" if reference else "closing above"
@@ -51,7 +67,7 @@ def forecast_panel(result: Forecast, horizon: int, bars, crypto, demo, reference
     unit = "day" if crypto else "session"
     label = f"{horizon}-{unit} forecast" if not demo else f"{horizon}-session demo"
     target_time = date.strftime("%d %b %Y UTC") if crypto else f"After {horizon} {unit}{'s' if horizon > 1 else ''}"
-    assessment = "No trade · Abstain" if result.call == "Abstain" else f"{result.call} call"
+    assessment = "No trade" if result.call == "Abstain" else f"{result.call} call"
     st.html(f"""
     <section class="ast-panel" aria-label="Forecast probability">
       <div class="ast-split">
@@ -59,18 +75,60 @@ def forecast_panel(result: Forecast, horizon: int, bars, crypto, demo, reference
         <div class="ast-date">{target_time}</div>
       </div>
       <div>
-        <div class="ast-big">{p:.1%}</div>
-        <div class="ast-target">Estimated chance of {target}
-          <b>{value}</b></div>
-        <div class="ast-track"><b style="width:{100*p:.3f}%"></b>
-          <i style="width:{100*result.flat_probability:.3f}%"></i></div>
-        <div class="ast-split"><strong>Higher {p:.1%}</strong>
-          <span>Flat {result.flat_probability:.1%}</span>
-          <span>Lower {result.down_probability:.1%}</span></div>
+        {_direction("Higher", result.probability, "rise")}
+        {_direction("Flat", result.flat_probability, "flat")}
+        {_direction("Lower", result.down_probability, "fall")}
+        <div class="ast-target">Higher means {target} <b>{value}</b>.
+          Flat means no change.</div>
       </div>
       <div class="ast-note"><b>{assessment}</b><br>
-        {result.reason}. {result.latest.regime} volatility.
+        {escape(str(result.reason).rstrip("."))}.
       </div>
+    </section>
+    """)
+
+
+def outlook_panel(result: Forecast, bars, crypto, reference=None):
+    """Explain the forecast horizon in the same units as the price chart."""
+    row = result.latest
+    price = float(bars.close.iloc[-1])
+
+    def level(move):
+        value = price * (1 + move)
+        return reference.display(value) if reference else quote(value, crypto)
+
+    def metric(label, value, note):
+        return f"""<div class="ast-fact">
+            <div class="ast-kicker">{escape(label)}</div>
+            <div class="ast-value">{escape(value)}</div>
+            <div class="ast-caption">{escape(note)}</div>
+        </div>"""
+
+    count = int(row.confidence_n)
+    confidence = reliability_text(row.confidence, count)
+    support = f"{count} similar forecasts"
+    if count < MIN_RELIABILITY:
+        support = f"{count} similar forecasts · Minimum {MIN_RELIABILITY}"
+    trend = {"Rising": "Rising", "Falling": "Falling", "Range": "Sideways"}[row.trend_state]
+    gap = f"Top two outcomes differ by {100 * row.probability_gap:.1f} percentage points"
+    size = f"{row.expected_move:.2%}"
+    net = f"{row.expected_return:+.2%}" if abs(row.expected_return) >= .00005 else "≈ 0.00%"
+    implied = f"Implied price {level(row.expected_return)}"
+    interval = f"{level(row.return_p10)} – {level(row.return_p90)}"
+    st.html(f"""
+    <section class="ast-outlook" aria-label="Forecast details">
+      <div class="ast-facts">
+        {metric("Expected move size", size, "Average size in either direction")}
+        {metric("Expected change", net, implied)}
+        {metric("Estimated price range", interval, f"10th to 90th percentile · {int(row.move_n)} past moves")}
+      </div>
+      <div class="ast-facts">
+        {metric("Market regime", trend, f"{row.regime} volatility")}
+        {metric("Direction reliability", confidence, support)}
+        {metric("Direction uncertainty", row.uncertainty, gap)}
+      </div>
+      <div class="ast-foot">Prices can move outside this range. Reliability estimates how often the
+        most likely direction was correct in similar cases. A correct forecast can still lose money.</div>
     </section>
     """)
 

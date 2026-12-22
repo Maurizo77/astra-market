@@ -58,6 +58,12 @@ def initialize(path=DB):
             db.execute("ALTER TABLE wallet ADD COLUMN signal_reason TEXT DEFAULT ''")
         if "strategy" not in columns:
             db.execute("ALTER TABLE wallet ADD COLUMN strategy TEXT DEFAULT 'Astra'")
+        if "outlook_version" not in columns:
+            # A cached direction from a previous release did not pass the new
+            # uncertainty checks. Keep the virtual position and pause settings.
+            db.execute("ALTER TABLE wallet ADD COLUMN outlook_version INTEGER DEFAULT 1")
+            db.execute("""UPDATE wallet SET signal_day='',signal_call='',signal_reason='',
+                          probability=NULL,due=0,generation=generation+1""")
         db.execute("""CREATE TABLE IF NOT EXISTS observations (
             time TEXT PRIMARY KEY, price REAL, provider TEXT, probability REAL,
             equity REAL, cash REAL, qty REAL, reason TEXT, trade TEXT)""")
@@ -125,6 +131,10 @@ def _signal(state, today, path):
     if selection:
         confidence = reliability_text(result.latest.confidence, result.latest.confidence_n)
         reason = f"{result.latest.selected_model} · Reliability {confidence} · {reason}"
+    if "expected_move" in getattr(result, "latest", {}):
+        row = result.latest
+        reason += (f" · {row.trend_state} · {row.regime} volatility · Expected size {row.expected_move:.2%}"
+                   f" · {row.uncertainty} uncertainty")
     if not result.context_used:
         reason += " · Price features only"
     try:

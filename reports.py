@@ -17,6 +17,50 @@ def percent(number):
     return "—" if pd.isna(number) else f"{number:.1%}"
 
 
+def _movement_scores(scores):
+    """Pair each estimate with its outcome. Never count missing intervals as misses."""
+    target = "forward_return" if "forward_return" in scores else "realized_return"
+    values = scores.reindex(columns=[target, "expected_move", "return_p10", "return_p90"])
+    values = values.apply(pd.to_numeric).astype(float)
+    realized = values[target]
+    predicted = values.expected_move.where(realized.notna() & values.expected_move.ge(0))
+    actual = realized.abs().where(predicted.notna())
+    lower, upper = values.return_p10, values.return_p90
+    inside = realized.between(lower - 1e-12, upper + 1e-12)
+    return pd.DataFrame({
+        "expected_move": predicted, "actual_move": actual,
+        "absolute_move_error": (actual - predicted).abs(),
+        "in_range": inside.astype("boolean").where(realized.notna() & lower.le(upper)),
+    })
+
+
+def movement_review(scores, label=None):
+    """Summarize resolved estimates, including forecasts that issued no signal."""
+    label = label or (AUTO if "selected_model" in scores else CLASSIC)
+    scored = _movement_scores(scores)
+    n = scored.absolute_move_error.count()
+    if not n:
+        st.caption(f"{label} · No resolved move estimates yet. Earlier entries may lack estimates.")
+        return
+    ranges = scored.in_range.dropna()
+    coverage = (f"{percent(ranges.mean())} inside the estimated 80% range "
+                f"({int(ranges.sum())} of {len(ranges)})" if len(ranges) else "No ranges to score")
+    st.markdown(f"**{label} · {n} resolved move estimates**  \n"
+                f"Average size forecast **{scored.expected_move.mean():.2%}** · "
+                f"Actual **{scored.actual_move.mean():.2%}** · "
+                f"Mean absolute error **{100 * scored.absolute_move_error.mean():.2f} percentage points**")
+    decisions = scores.loc[scored.expected_move.notna()].reindex(columns=["uncertainty", "call"]).dropna()
+    high = decisions.loc[decisions.uncertainty.eq("High")]
+    if decisions.empty:
+        withheld = "No uncertainty labels to review"
+    elif high.empty:
+        withheld = "No forecasts marked high uncertainty"
+    else:
+        withheld = (f"Signal withheld on {high.call.eq('Abstain').sum()} of {len(high)} "
+                    "forecasts marked high uncertainty")
+    st.caption(f"{coverage} · {withheld}. Move size ignores direction. Range checks use the signed return.")
+
+
 def records(scores, strategy):
     """Score abstentions as class estimates only. Retain the true decision separately."""
     frame = scores.copy()
@@ -26,6 +70,10 @@ def records(scores, strategy):
     frame["called"] = frame.call.isin(["Higher", "Lower"])
     direction = frame.call.map({"Higher": 1, "Lower": -1})
     frame["call_correct"] = direction.eq(frame.actual).astype("boolean").where(frame.called)
+    if "expected_move" in frame:
+        moves = _movement_scores(frame)
+        for field in ("actual_move", "absolute_move_error", "in_range"):
+            frame[field] = moves[field]
     return frame.rename_axis("forecast_date").reset_index()
 
 
@@ -67,6 +115,7 @@ def _issued_view():
     d.metric(f"Accuracy on {len(calls)} calls", percent(calls.mean()))
     st.caption("Class accuracy includes abstentions. A dash means no resolved examples. "
                "Early forecasts may lack model selection and reliability fields.")
+    movement_review(rows, "Saved forecasts")
     st.dataframe(rows, hide_index=True, width="stretch")
     st.download_button("Download saved forecasts", rows.to_csv(index=False),
                        "Astra-issued-forecasts.csv", "text/csv", on_click="ignore")
@@ -126,6 +175,8 @@ def reports_view(load_market, forecast_market, select_market, *, owner=False, me
         "Mean net move": percent(metric.mean_net_return),
     } for name, metric in metrics.items()]), hide_index=True, width="stretch")
     st.caption(report.cost_basis)
+    for name, frame in scores.items():
+        movement_review(frame, name)
     if horizon > 1:
         st.caption("These forecasts overlap. See Track record under Forecasts for tests adjusted for overlap.")
     if any(item.calls < 30 for item in results.values()):

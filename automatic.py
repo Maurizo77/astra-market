@@ -8,6 +8,7 @@ import pandas as pd
 from forecast import HORIZONS, _validated_close
 from lab_models import LIGHT, BOOSTERS, fit_candidates
 from model_lab import EVALUATION, prepare_panel, minimum_rows
+from outlook import add_outlook
 from selector import select_forecasts
 
 
@@ -60,6 +61,7 @@ def _select(bars, horizon, kind, base, candidates, stale):
     for column in history:
         if column.startswith(("repeat_", "drift_")):
             path[column] = history[column].to_numpy(dtype=float)
+    path = add_outlook(bars.close, horizon, path)
     if stale:
         path.loc[path.index[-1], ["call", "reason"]] = ["Abstain", "Feed delay · wait for an updated price"]
     latest = path.iloc[-1].copy()

@@ -7,6 +7,7 @@ from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 
 from forecast import features, _validated_close, HORIZONS
+from outlook import trend_features
 from lstm_trial import predict_lstm
 
 
@@ -16,19 +17,6 @@ SENTIMENT = "EMA + sentiment"
 INPUTS = ("return_1", "return_3", "return_7", "lag_1", "last_sign", "streak",
           "persistence", "trend", "reversion", "vol_ratio", "weekday_sin", "weekday_cos")
 WINDOW = 720
-
-
-def trend_features(close):
-    """Exponential price averages and scale-free measures of trend. No centered filters."""
-    fast = close.ewm(span=8, adjust=False).mean()
-    slow = close.ewm(span=21, adjust=False).mean()
-    vol = np.log(close).diff().rolling(14).std(ddof=0).clip(lower=1e-8)
-    gap = np.log(fast / slow) / vol
-    return pd.DataFrame({
-        "ema8": fast, "ema21": slow, "ema_gap": gap.clip(-6, 6),
-        "ema_distance": (np.log(close / fast) / vol).clip(-6, 6),
-        "trend_state": np.select([gap > 1, gap < -1], ["Rising", "Falling"], default="Range"),
-    })
 
 
 def _binary(name, x, y, test):
