@@ -9,3 +9,6 @@ xgboost-cpu==3.5.0; platform_system == "Linux" and platform_machine == "x86_64"
 xgboost==3.5.0; platform_system != "Linux" or platform_machine != "x86_64"
 lightgbm==4.7.0
 catboost==1.2.10
+argon2-cffi==25.1.0
+psycopg[binary]==3.3.10
+certifi>=2025.1.31

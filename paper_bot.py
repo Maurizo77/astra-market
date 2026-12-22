@@ -12,6 +12,7 @@ from threading import Event
 import pandas as pd
 
 from forecast import run_forecast
+from automatic import AUTO, CLASSIC, automatic_forecast
 from history_audit import audit_history, record_forecast
 from pipeline import context_for
 from market_data import MarketDataError, fetch_daily
@@ -55,6 +56,8 @@ def initialize(path=DB):
         if "signal_call" not in columns:
             db.execute("ALTER TABLE wallet ADD COLUMN signal_call TEXT DEFAULT ''")
             db.execute("ALTER TABLE wallet ADD COLUMN signal_reason TEXT DEFAULT ''")
+        if "strategy" not in columns:
+            db.execute("ALTER TABLE wallet ADD COLUMN strategy TEXT DEFAULT 'Astra'")
         db.execute("""CREATE TABLE IF NOT EXISTS observations (
             time TEXT PRIMARY KEY, price REAL, provider TEXT, probability REAL,
             equity REAL, cash REAL, qty REAL, reason TEXT, trade TEXT)""")
@@ -89,6 +92,19 @@ def request(action, path=DB):
         db.execute("UPDATE wallet SET mode=?,due=0,generation=generation+1", (mode,))
 
 
+def choose_strategy(strategy, path=DB):
+    """A strategy switch invalidates the cached signal and any in-flight virtual fill."""
+    if strategy not in (AUTO, CLASSIC):
+        raise ValueError("Unknown strategy.")
+    with transaction(path, write=True) as db:
+        mode, current = db.execute("SELECT mode,strategy FROM wallet").fetchone()
+        if mode == "exit":
+            raise ValueError("Wait for the pending exit to complete.")
+        if strategy != current:
+            db.execute("""UPDATE wallet SET strategy=?,signal_day='',signal_call='',signal_reason='',
+                          probability=NULL,due=0,generation=generation+1""", (strategy,))
+
+
 def _signal(state, today, path):
     if state["signal_day"] == today.isoformat() and state["signal_call"]:
         return state["probability"], state["feed"], state["signal_call"], state["signal_reason"]
@@ -98,11 +114,19 @@ def _signal(state, today, path):
         raise MarketDataError("Missing completed UTC close.")
     context, _ = context_for(SYMBOL)
     result = run_forecast(bars, 1, context, "crypto")
-    reason = result.reason
+    selection = state["strategy"] == AUTO
+    if selection:
+        try:
+            result = automatic_forecast(bars, 1, "crypto", result)
+        except Exception as exc:
+            logging.exception("Auto selection unavailable")
+            raise MarketDataError("Automatic model unavailable.") from exc
+    reason = (f"{result.latest.selected_model} · {result.latest.confidence:.1%} reliability · "
+              if selection else "") + result.reason
     if not result.context_used:
         reason += " · Price features only"
     try:
-        record_forecast(SYMBOL, provider, bars, 1, result, channel="paper",
+        record_forecast(SYMBOL, provider, bars, 1, result, channel="paper_auto" if selection else "paper",
                         path=Path(path).with_name("history.sqlite3"), now=now())
     except (OSError, sqlite3.Error, ValueError):
         reason += " · History could not be saved"

@@ -75,6 +75,40 @@ class PaperBotTests(unittest.TestCase):
         self.assertEqual(state["signal_day"], "2025-04-17")
         self.assertEqual(state["signal_call"], "Lower")
 
+    def test_switch_recomputes_without_changing_position_or_pause(self):
+        _, before, _, _ = self.check()
+        bot.request("pause", self.path)
+        bot.choose_strategy(bot.AUTO, self.path)
+        state, wallet, _, _ = bot.snapshot(self.path)
+        self.assertEqual(wallet, before)
+        self.assertEqual(state["mode"], "pause")
+        self.assertEqual(state["signal_day"], "")
+        self.assertIsNone(state["probability"])
+        auto = self.forecast(None, 1, pd.DataFrame(), "crypto")
+        auto.call = "Abstain"
+        auto.latest = pd.Series(dict(selected_model="EMA", confidence=.51, confidence_n=20))
+        with patch.object(bot, "automatic_forecast", return_value=auto) as predict:
+            state, wallet, _, log = self.check(60)
+        predict.assert_called_once()
+        self.assertEqual(state["signal_call"], "Abstain")
+        self.assertIn("EMA", state["signal_reason"])
+        self.assertEqual(wallet.qty, before.qty)
+        self.assertEqual(len(log), 1)
+        bot.request("exit", self.path)
+        with self.assertRaises(ValueError):
+            bot.choose_strategy(bot.CLASSIC, self.path)
+
+    def test_selection_failure_preserves_risk_exits(self):
+        self.check()
+        bot.choose_strategy(bot.AUTO, self.path)
+        self.price = 90
+        with self.assertLogs(level="ERROR"), patch.object(bot, "automatic_forecast", side_effect=RuntimeError):
+            state, wallet, _, log = self.check(60)
+        self.assertEqual(log.side.tolist(), ["BUY", "SELL"])
+        self.assertEqual(wallet.qty, 0)
+        self.assertIsNone(state["probability"])
+        self.assertIn("disabled", state["error"])
+
     def test_issued_forecasts_use_a_separate_database_and_settle_only_once(self):
         self.check()
         self.check(bot.INTERVAL)

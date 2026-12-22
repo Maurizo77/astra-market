@@ -51,8 +51,8 @@ def minimum_rows(horizon):
     return EVALUATION + LOOKBACK + MEMORY + 2*horizon
 
 
-def compare(bars, horizon, kind, forecast, candidates, seconds=None):
-    """Score the final 180 resolved forecasts after warming up weights and decision gates."""
+def prepare_panel(bars, horizon, forecast, candidates):
+    """Build identical dated inputs for selection, the model lab and replay."""
     past = forecast.predictions
     if len(past) < minimum_rows(horizon):
         raise ValueError("The comparison needs a longer history. Try 800 or more sessions.")
@@ -73,15 +73,23 @@ def compare(bars, horizon, kind, forecast, candidates, seconds=None):
     vol = history.regime.eq("High").to_numpy(dtype=int)
     trend = trend_features(bars.close).trend_state.loc[dates]
     states = (trend + "-" + history.regime).to_numpy()
+    blocked = bars.close.diff().eq(0).rolling(3).sum().loc[dates].ge(3).to_numpy()
+    return history, probs, pool, truth, stop, states, vol, blocked
+
+
+def compare(bars, horizon, kind, forecast, candidates, seconds=None):
+    """Score the final 180 resolved forecasts after warming up weights and decision gates."""
+    past = forecast.predictions
+    history, probs, pool, truth, stop, states, vol, blocked = prepare_panel(
+        bars, horizon, forecast, candidates)
+    dates = history.index
     blends, weights = _mix(pool, truth, stop, states, horizon)
     probs.update(blends)
-    names = list(probs)
     losses = _losses(np.stack(list(probs.values()), axis=1), truth)
     totals = _regime_totals(np.column_stack([np.ones(len(truth)), losses]), vol, stop, MEMORY)
     n = totals[:, 0]
     errors = totals[:, 1:] / np.maximum(n[:, None], 1)
     edge = errors[:, 1:3].min(axis=1)[:, None] - errors
-    blocked = bars.close.diff().eq(0).rolling(3).sum().loc[dates].ge(3).to_numpy()
     previous = np.sign(bars.close.diff().loc[dates].to_numpy()).astype(int)
     margin = .005 if kind in ("forex", "metal") else 0.
     scored, latest = {}, []
@@ -104,7 +112,7 @@ def compare(bars, horizon, kind, forecast, candidates, seconds=None):
     metrics = summarize(bars, horizon, kind == "crypto", scored)
     for row in metrics:
         row["fit_seconds"] = (seconds or {}).get(row["model"])
-    return Comparison(metrics, pd.DataFrame(latest), weights, frame.index[0], outcomes[-1])
+    return Comparison(metrics, pd.DataFrame(latest), weights, frame.index[0], past.outcome_date.iloc[-1])
 
 
 def run_lab(bars, horizon, kind, forecast, models=LIGHT, sentiment=None):

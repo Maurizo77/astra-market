@@ -51,7 +51,7 @@ def forecast_panel(result: Forecast, horizon: int, bars, crypto, demo, reference
     unit = "day" if crypto else "session"
     label = f"{horizon}-{unit} forecast" if not demo else f"{horizon}-session demo"
     target_time = date.strftime("%d %b %Y UTC") if crypto else f"After {horizon} {unit}{'s' if horizon > 1 else ''}"
-    assessment = "Abstain · No forecast trade" if result.call == "Abstain" else f"{result.call} call"
+    assessment = "No trade · Abstain" if result.call == "Abstain" else f"{result.call} call"
     st.html(f"""
     <section class="ast-panel" aria-label="Forecast probability">
       <div class="ast-split">

@@ -13,6 +13,7 @@ from market_data import MarketDataError, SYMBOLS
 from paper_engine import Rules
 from paper_replay import replay
 from visuals import quote
+from automatic import AUTO, CLASSIC
 
 
 def private_mode():
@@ -219,6 +220,18 @@ def account_view():
         st.info("A simulated sale is queued for the next verified price. New buys will stay paused.")
     st.caption("Checks every 5 minutes while this laptop is awake, online and running Astra. "
                "Pausing buys keeps exits active. This view refreshes every 10 seconds.")
+    with st.expander("Paper strategy · " + state["strategy"]):
+        strategy = st.radio("Daily model", [CLASSIC, AUTO], index=int(state["strategy"] == AUTO),
+                            horizontal=True, key="account_strategy")
+        st.caption("Switching refreshes the next virtual decision. It keeps the balance, position, "
+                   "safety exits and pause setting. Auto select uses daily candles only.")
+        if st.button("Apply to virtual account", disabled=pending or strategy == state["strategy"]):
+            try:
+                bot.choose_strategy(strategy)
+            except (sqlite3.Error, ValueError):
+                st.error("Could not switch strategy. Check the pending order and try again.")
+            else:
+                st.rerun(scope="app")
     with st.expander("Trading rules and costs"):
         _explain(bot.RULES)
         st.caption("Today's forecast compares the next UTC close to the prior close. A purchase partway "
@@ -226,12 +239,13 @@ def account_view():
     _report(account, marks, trades, bot.SYMBOL)
 
 
-def replay_view(load_market, forecast_market):
+def replay_view(load_market, forecast_market, select_market=None):
     with st.container(border=True, key="paperOptions"):
         a, b, c = st.columns([1.3, 1, .7], vertical_alignment="bottom")
         symbol = a.selectbox("Replay market", SYMBOLS)
         days = b.selectbox("Period", [30, 90, 180], index=1, format_func=lambda n: f"{n} days")
         refresh = c.button("Refresh", icon=":material/refresh:", width="stretch")
+        strategy = st.radio("Replay strategy", [CLASSIC, AUTO], horizontal=True, key="replay_strategy")
         with st.expander("Adjust replay rules"):
             left, mid, right = st.columns(3)
             buy = left.slider("Buy at or above (%)", 51, 80, 55)
@@ -249,13 +263,14 @@ def replay_view(load_market, forecast_market):
     try:
         with st.spinner("Replaying past daily forecasts…"):
             bars, source = load_market(symbol, day)
-            result, _, _ = forecast_market(bars, symbol, 1)
+            model = select_market if strategy == AUTO else forecast_market
+            result, _, _ = model(bars, symbol, 1)
             scores = result.predictions
             account, marks, trades = replay(bars, scores.probability, days, rules, scores.call)
     except (MarketDataError, ValueError) as exc:
         st.warning(f"Replay unavailable. {exc}")
         return
-    _banner(f"{symbol} · {days}-day replay", "Historical simulation",
+    _banner(f"{symbol} · {strategy} · {days}-day replay", "Historical simulation",
             f"{source} · {bars.index[-days]:%d %b %Y} to {bars.index[-1]:%d %b %Y} UTC · $1,000 starting cash")
     st.caption(f"The model abstained on {scores.call.tail(days).eq('Abstain').sum()} of {days} days. "
                "Sliders can tighten the model’s thresholds. Price exits still apply on abstentions.")

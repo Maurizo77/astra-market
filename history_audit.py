@@ -81,6 +81,11 @@ def _tables(db):
         down_probability REAL, call TEXT, reason TEXT, context_used TEXT,
         outcome_date TEXT, outcome_close REAL,
         resolved_utc TEXT, PRIMARY KEY (symbol, channel, horizon, origin))""")
+    columns = {row[1] for row in db.execute("PRAGMA table_info(forecasts)")}
+    for name, data_type in (("selected_model", "TEXT"), ("confidence", "REAL"),
+                            ("confidence_n", "INTEGER"), ("excluded_models", "TEXT")):
+        if name not in columns:
+            db.execute(f"ALTER TABLE forecasts ADD COLUMN {name} {data_type}")
 
 
 def _quotes(db, symbol, provider, now, prices):
@@ -154,7 +159,7 @@ def record_forecast(symbol, provider, bars, horizon, result, *, path=HISTORY_DB,
     crypto = symbol in SYMBOLS
     if not crypto and symbol not in REFERENCES:
         raise ValueError("Only supported online markets can enter the laptop ledger.")
-    if (channel not in ("dashboard", "paper") or isinstance(horizon, bool)
+    if (channel not in ("dashboard", "paper", "auto", "paper_auto") or isinstance(horizon, bool)
             or horizon not in (1, 3, 7) or not provider):
         raise ValueError("Check forecast channel, horizon and provider.")
     stamp = _utc(now)
@@ -168,6 +173,10 @@ def record_forecast(symbol, provider, bars, horizon, result, *, path=HISTORY_DB,
         raise ValueError("Unexpected forecast call.")
     context = ", ".join(getattr(result, "context_used", ()))
     reason = str(getattr(result, "reason", ""))
+    info = getattr(result, "latest", {})
+    selection = (info.get("selected_model", "Astra"), info.get("confidence"),
+                 int(info["confidence_n"]) if "confidence_n" in info else None,
+                 info.get("excluded_models", ""))
     prices = dict(zip(bars.index.strftime("%Y-%m-%d"), bars.close.astype(float), strict=True))
     origin = next(reversed(prices))
     seen = stamp.isoformat(timespec="microseconds")
@@ -181,10 +190,11 @@ def record_forecast(symbol, provider, bars, horizon, result, *, path=HISTORY_DB,
         if not quality.stale:
             db.execute("""INSERT OR IGNORE INTO forecasts
                 (symbol,channel,horizon,origin,issued_utc,provider,reference,
-                 probability,flat_probability,down_probability,call,reason,context_used)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                 probability,flat_probability,down_probability,call,reason,context_used,
+                 selected_model,confidence,confidence_n,excluded_models)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (symbol, channel, int(horizon), origin, seen, provider, prices[origin],
-                 *p.tolist(), str(result.call), reason, context))
+                 *p.tolist(), str(result.call), reason, context, *selection))
         forecasts = _issued(db, symbol, int(horizon))
     current = forecasts[(forecasts.channel == channel) & (forecasts.origin == origin)]
     note = ""

@@ -6,6 +6,28 @@ A Streamlit research app for estimating the chance that a price or reference rat
 
 **All orders are simulated.** The app uses public prices and requires no exchange account, wallet or API key. The reported balances have no cash value. Probability estimates and historical results do not establish that a strategy would make money.
 
+## Choose a workspace
+
+| Page | What you can do |
+| --- | --- |
+| Forecasts | Choose **Astra** or **Auto select** on a supported market with enough daily history. Check the direction, reliability, sample count and reason for any **No trade** decision. Under **How it works**, see which models are selected, available or dropped. |
+| Timeframes | Compare completed 1-minute, 5-minute, 15-minute, hourly and daily crypto bars. Each intraday row needs 60 consecutive active candles from one exchange. A missing interval blocks combined trend agreement. Forex and metals have daily reference data only. Intraday trends are descriptive and cannot trigger trades. |
+| Model lab | Compare individual forecasts, sentiment and ensemble methods on the same 180 dates. |
+| Paper replay | Test either strategy on 30, 90 or 180 days of crypto history using simulated fills and costs. |
+| Reports | Compare strategies over matching forecast dates. Laptop owners can review the first forecasts actually saved and see which ones have resolved. |
+| Customers | Sign in, create an account or request 30 days of Pro reports. See the [customer and owner guide](CUSTOMER.md). There is no charge or automatic renewal. |
+| Paper account | On the laptop, use **Paper strategy** to choose the model for the virtual BTC account. Switching preserves your position, cash, risk limits and pause setting. No other page changes the worker's strategy. |
+
+### Automatic selection
+
+**Astra** remains the default. **Auto select** is experimental. It ranks Astra, the probability estimates from Repeat and Drift, EMA, Random Forest, LSTM, XGBoost, LightGBM and CatBoost. The six additional models refit monthly with the price, calendar and EMA features described in Model lab. Only Astra uses the extra market context. The sentiment experiment stays in the lab.
+
+At every forecast date, the selector considers the last 60 forecasts whose outcomes ended strictly earlier. It uses matching trend and volatility when there are at least 12 matches. Otherwise it tries the same volatility, then all conditions. It excludes any model that trails the better benchmark by over 0.02 mean log loss in each of two separate periods, with at least six matches per period. The periods omit intervening dates for overlapping horizons. Every model continues to be scored and can return. The lowest mean log loss among those eligible supplies the three probabilities.
+
+Reliability estimates how often the most likely class was right in similar past cases. It uses matching class, volatility and probability band (below 55% or at least 55%) among up to 90 earlier resolved forecasts, adding five virtual hits and five misses per session of the forecast horizon. Auto select uses past selections after warm-up. A low count pulls the estimate toward 50%. This is a diagnostic, not a probability of profit.
+
+The automatic filter requires at least 18 earlier selections in similar volatility, at least 10 comparable forecasts, a directional probability and reliability of at least 55% each, majority agreement from eligible models, and a recent log-loss advantage over both benchmarks. The margin is 0.005 for reference rates and zero for crypto. Flat runs or stale prices also block calls. A failed model fit prevents an automatic signal. Virtual risk exits still apply.
+
 ## Run on Windows
 
 1. Install Python 3.14 and make sure the `python` command is available.
@@ -92,11 +114,11 @@ The online model uses up to 1,500 daily rows. A short or unavailable warm-up pag
 
 Source date D is eligible starting D+2 UTC. Treasury, the currency basket and local VIX may carry forward at most three more days. Both crypto series require the exact delayed observation. Inputs are cached by UTC date per process. An unavailable source can therefore remain missing until the next day or restart. Providers can revise history, and a conservative publication delay cannot reconstruct original releases.
 
-On the laptop, `local/history.sqlite3` stores the first forecast per symbol, horizon, channel and observation date, and tracks changed quotes separately from provider switches. Check the same symbol again after the horizon to resolve earlier forecasts against the first observed outcome from the same provider. The ledger does not backfill forecasts while the computer is off. A dashboard row and a paper row can refer to the same market day. Use **Download issued forecasts** on the laptop to review them. No private history file is written by the public dashboard.
+On the laptop, `local/history.sqlite3` stores the first forecast per symbol, horizon, channel and observation date, and tracks changed quotes separately from provider switches. At startup and hourly while the launcher runs, the worker checks outstanding forecasts against subsequent prices from their original provider. Opening the market also checks it. The ledger preserves the first observed outcome even if later prices change. It cannot reconstruct missing forecasts while the computer is off. Dashboard and paper channels can share a date. Open **Reports → Issued forecasts** to filter and export the history. Public sessions never write to this file.
 
 ## Evaluating forecasts
 
-The **Track record** shows the last half of eligible historical outcomes, up to 365. **Past forecasts** exports the raw return, class, call, probability vectors, decision reason, weights and component losses. These are reconstructions. Compare with the laptop ledger for predictions that were actually issued.
+The **Track record** shows up to 365 resolved forecasts for Astra and 180 for Auto select. Compare strategies over identical dates in **Reports**. **Past forecasts** exports the raw return, class, call, probabilities, decision reason and strategy diagnostics. These are reconstructions. Compare with the laptop ledger for predictions that were actually issued.
 
 - All-row accuracy uses the most likely class, except for the raw Repeat rule. Call accuracy includes only explicit directions. Coverage shows how often a call was made. Compare the mean prediction and observed rise frequency in the 55%+ bucket separately.
 - Lower three-class Brier (sum of squared errors, 0 to 2) and natural log loss are better. Calibration slope and ten-bin expected calibration error (ECE) evaluate a rise against all other outcomes. Ideal values are 1 and 0 respectively. Unidentified measures are blank.
@@ -140,7 +162,7 @@ These are historical reconstructions. No model wins a permanent place in the pri
 
 1. Sign in at [Streamlit Community Cloud](https://share.streamlit.io/) with the GitHub account that has administrative access to the repository.
 2. Choose **Create app** and select deployment from GitHub. Set the repository to `Maurizo77/astra-market`, the branch to `main` and the entry point to `app.py`.
-3. In **Advanced settings**, use Python 3.14. No secrets are needed. Select **Deploy**.
+3. In **Advanced settings**, use Python 3.14. Forecasting needs no credentials. To enable customer accounts, configure the private PostgreSQL connection as described in [the customer guide](CUSTOMER.md). Select **Deploy**.
 4. Check the latest closed date, Track record tab and Paper replay after the build. If market data is inaccessible in the hosting region, try a CSV or the labeled forecast demo. Public deployments use `app.py` directly, which never starts the private worker.
 
 Keep the repository and deployed app public only if all source files are intended for public access. Changes pushed to the connected branch update the deployed app. See the [deployment guide](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy) and [sharing settings](https://docs.streamlit.io/deploy/streamlit-community-cloud/share-your-app).

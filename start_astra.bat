@@ -6,7 +6,7 @@ if not exist "%PY%" (
     echo Creating the Astra Market environment...
     python -m venv .venv || goto failed
 )
-"%PY%" -c "from importlib.util import find_spec; import sys; sys.exit(any(find_spec(m) is None for m in 'streamlit pandas numpy requests sklearn altair xgboost lightgbm catboost'.split()))"
+"%PY%" -c "from importlib.util import find_spec; import sys; sys.exit(any(find_spec(m) is None for m in 'streamlit pandas numpy requests sklearn altair xgboost lightgbm catboost argon2 psycopg'.split()))"
 if errorlevel 1 (
     echo Installing Python packages. Please stay connected to the internet.
     "%PY%" -m pip install -r requirements.txt || goto failed

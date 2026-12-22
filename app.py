@@ -10,6 +10,8 @@ import pandas as pd
 import streamlit as st
 
 import pipeline
+from automatic import AUTO, CLASSIC, automatic_forecast, classic_confidence
+from model_lab import minimum_rows
 from evaluation import evaluate
 from history_audit import audit_history, record_forecast
 from forecast import HORIZONS, EXPERTS, run_forecast
@@ -75,15 +77,39 @@ def cached_forecast(bars, horizon, context, kind):
     return run_forecast(bars, horizon, context, kind)
 
 
+@st.cache_data(ttl=900, max_entries=32, show_spinner=False)
+def cached_auto(bars, horizon, context, kind, stale):
+    base = cached_forecast(bars, horizon, context, kind)
+    return automatic_forecast(bars, horizon, kind, base, stale=stale)
+
+
+def select_market(bars, dataset, horizon):
+    kind = pipeline.market_kind(dataset)
+    if kind == "custom":
+        raise ValueError("Choose a supported public market to compare models.")
+    quality = audit_history(bars, kind == "crypto")
+    context, notes = pipeline.context_for(dataset)
+    try:
+        result = cached_auto(bars, horizon, context, kind, bool(quality.stale))
+    except (ImportError, RuntimeError, OSError) as exc:
+        raise MarketDataError("Auto select is unavailable. No automatic signal was issued.") from exc
+    return result, quality, notes
+
+
 def forecast_market(bars, dataset, horizon):
     kind = pipeline.market_kind(dataset)
     if kind == "custom":
         # Never put a visitor's uploads in the shared cache or ledger.
-        return run_forecast(bars, horizon), None, ()
-    quality = audit_history(bars, kind == "crypto")
-    context, notes = pipeline.context_for(dataset)
-    result = cached_forecast(bars, horizon, context, kind)
-    if quality.stale:
+        result, quality, notes = run_forecast(bars, horizon), None, ()
+    else:
+        quality = audit_history(bars, kind == "crypto")
+        context, notes = pipeline.context_for(dataset)
+        result = cached_forecast(bars, horizon, context, kind)
+    confidence, count = classic_confidence(result, horizon)
+    latest = result.latest.copy()
+    latest["confidence"], latest["confidence_n"] = confidence, count
+    result = replace(result, latest=latest)
+    if quality and quality.stale:
         result = replace(result, call="Abstain", reason="Feed delay · wait for an updated price")
     return result, quality, notes
 
@@ -143,7 +169,33 @@ def performance_panel(report, scores):
                    "long positions only. Reference rates may differ from executable prices.")
 
 
+def selection_panel(result):
+    row = result.latest
+    st.markdown(f"**{row.selected_model} selected** · {row.selection_scope} · "
+                f"{int(row.selection_n)} earlier forecasts used to rank models")
+    st.caption("The lowest average log loss wins. A model can sit out after two separate periods "
+               "of poor results. Astra continues scoring every model so it can return.")
+    excluded = row.excluded_models.split(", ")
+    table = pd.DataFrame([{"Model": name, "Mean log loss": round(row["score_"+name], 4),
+                           "Status": "Selected" if name == row.selected_model else
+                           "Dropped" if name in excluded else "Available",
+                           "Selected in last 180": int(result.predictions.selected_model.eq(name).sum())}
+                          for name in result.weights.index]).sort_values("Mean log loss")
+    st.dataframe(table, hide_index=True, width="stretch")
+    st.caption(f"Model agreement {row.agreement:.1%} · {row.regime_n} earlier selections in similar "
+               f"volatility · probability score advantage {row.log_loss_edge:+.4f}.")
+    st.markdown("**No trade** applies if either the directional probability or historical reliability "
+                "is below 55%, too few comparisons exist, the active models lack a majority, or the "
+                "selection rule has insufficient advantage over Repeat and Drift. A delayed feed or "
+                "three unchanged prices also blocks calls.")
+    st.caption("Repeat supplies its smoothed probabilities to the selector. The separate Repeat benchmark "
+               "predicts the last price direction. Daily selections do not use intraday observations.")
+    st.caption("Astra refits daily with available market context. The six challengers use price, "
+               "calendar and EMA features and refit each month. Sentiment stays in Model lab.")
+
+
 def show_results(result, bars, horizon, dataset, provider, quality, notes):
+    automatic = "selected_model" in result.latest
     scores = result.predictions.rename_axis("forecast_date").reset_index()
     scores["correct"] = scores.forecast_class == scores.actual
     report = evaluate(result.predictions, bars, horizon, dataset in SYMBOLS)
@@ -155,87 +207,107 @@ def show_results(result, bars, horizon, dataset, provider, quality, notes):
                 st.caption("Multi-session forecasts overlap. The confidence tests allow for shared outcomes.")
             if dataset in REFERENCES:
                 st.caption("Daily reference rates may be revised. Results use the price history available today.")
-        with detail:
-            st.markdown(
-                "**What counts as correct?** The highest probability selects higher, unchanged or lower. "
-                "A separate decision requires at least 55% on higher or lower. Astra abstains after three "
-                "flat moves or with fewer than 18 resolved forecasts in the same volatility regime. "
-                "Its recent log loss must beat both benchmarks in that regime"
-                + (" by more than 0.005." if dataset in REFERENCES else ".")
-            )
-            st.caption(f"{result.latest.regime} volatility · {result.latest.regime_n} comparable observations "
-                       f"· raw chance of rising {result.latest.raw_up:.1%} · calibrated {result.probability:.1%}. "
-                       "High volatility means 14-session volatility exceeds its trailing 60-session measure.")
-            st.caption(f"Recent log-loss advantage over the stronger benchmark · "
-                       f"{result.latest.log_loss_edge:+.4f}. Positive values favor Astra. "
-                       "The current decision uses only earlier resolved outcomes.")
-            st.markdown(
-                "**Every session** the same forecasting code refits each logit on past observations. "
-                "The model skips targets that finish on or after the forecast date. It compares lagged "
-                "returns, streaks, calendar effects, trend, volatility and available delayed context. "
-                "The last 90 resolved forecasts determine weights by log loss. A Bayesian update "
-                "uses earlier outcomes in similar confidence bands and shrinks toward the historical mix."
-            )
-            weights = pd.DataFrame({
-                "Component": EXPERTS,
-                "Current weight": result.weights.map("{:.1%}".format).to_list(),
-                "Walk-forward log loss": [round(scores["loss_"+n].mean(), 4) for n in EXPERTS],
-            })
-            st.dataframe(weights, hide_index=True, width="stretch")
-            st.caption(f"Windows use up to {result.train_count} labeled sessions. The price logit uses the "
-                       "original six features. Repeat predicts the last move and scores probabilities from "
-                       "smoothed earlier frequencies after that move. Drift scales the recent mean return "
-                       "by volatility. Each forecast uses up to 720 training rows.")
+        if automatic:
+            with detail:
+                selection_panel(result)
+        else:
+            with detail:
+                classic_panel(result, scores, dataset)
         with history:
-            st.caption("Historical reconstructions use currently available inputs. "
-                       "The laptop ledger separately preserves first-issued forecasts.")
-            table = pd.DataFrame({
-                "Forecast date": scores.forecast_date.dt.date,
-                "Outcome date": scores.outcome_date.dt.date,
-                "Call": scores.call, "Higher": scores.probability.map("{:.1%}".format),
-                "Flat": scores.flat_probability.map("{:.1%}".format),
-                "Lower": scores.down_probability.map("{:.1%}".format),
-                "Actual move": scores.forward_return.map("{:+.3%}".format),
-                "Most likely": scores.forecast_class.map({-1: "Lower", 0: "Flat", 1: "Higher"}),
-                "Class result": np.where(scores.correct, "Correct", "Miss"),
-                "Decision reason": scores.reason,
-            })
-            st.dataframe(table.iloc[::-1], hide_index=True, width="stretch", height=263)
-            export = scores.assign(market=dataset, provider=provider, horizon=horizon)
-            st.download_button("Download test results", export.to_csv(index=False),
-                               f"{dataset}_{horizon}_sessions.csv", "text/csv", on_click="ignore")
+            history_panel(scores, automatic, dataset, provider, horizon)
     if quality:
-        with st.expander("Data checks, revisions and cross-market inputs"):
-            st.write(quality.summary)
-            st.caption("Inputs available at the latest observation · " +
-                       (", ".join(result.context_used) or "price history only"))
-            for note in notes:
-                st.caption(note)
-            if len(bars) < 1500:
-                st.caption("Shorter history. Early fits may use fewer observations and less calibration history.")
-            if private_mode():
-                try:
-                    ledger = record_forecast(dataset, provider, bars, horizon, result)
-                except (OSError, sqlite3.Error, ValueError):
-                    st.warning("Unable to update the private forecast ledger. Check the laptop storage.")
-                else:
-                    st.caption(ledger.summary)
-                    if not ledger.forecasts.empty:
-                        st.dataframe(ledger.forecasts.head(100), hide_index=True, width="stretch")
-                        st.download_button("Download issued forecasts", ledger.forecasts.to_csv(index=False),
-                                           f"{dataset}_issued.csv", "text/csv", on_click="ignore")
-                    if not ledger.changes.empty:
-                        st.dataframe(ledger.changes.head(100), hide_index=True, width="stretch")
+        audit_panel(result, bars, horizon, dataset, provider, quality, notes, automatic)
+
+
+def classic_panel(result, scores, dataset):
+    st.markdown(
+        "**What counts as correct?** The highest probability selects higher, unchanged or lower. "
+        "A separate decision requires at least 55% on higher or lower. Astra abstains after three "
+        "flat moves or with fewer than 18 resolved forecasts in the same volatility regime. "
+        "Its recent log loss must beat both benchmarks in that regime"
+        + (" by more than 0.005." if dataset in REFERENCES else ".")
+    )
+    st.caption(f"{result.latest.regime} volatility · {result.latest.regime_n} comparable observations "
+               f"· raw chance of rising {result.latest.raw_up:.1%} · calibrated {result.probability:.1%}. "
+               "High volatility means 14-session volatility exceeds its trailing 60-session measure.")
+    st.caption(f"Recent log-loss advantage over the stronger benchmark · "
+               f"{result.latest.log_loss_edge:+.4f}. Positive values favor Astra. "
+               "The current decision uses only earlier resolved outcomes.")
+    st.markdown(
+        "**Every session** the same forecasting code refits each logit on past observations. "
+        "The model skips targets that finish on or after the forecast date. It compares lagged "
+        "returns, streaks, calendar effects, trend, volatility and available delayed context. "
+        "The last 90 resolved forecasts determine weights by log loss. A Bayesian update "
+        "uses earlier outcomes in similar confidence bands and shrinks toward the historical mix."
+    )
+    weights = pd.DataFrame({
+        "Component": EXPERTS,
+        "Current weight": result.weights.map("{:.1%}".format).to_list(),
+        "Walk-forward log loss": [round(scores["loss_"+n].mean(), 4) for n in EXPERTS],
+    })
+    st.dataframe(weights, hide_index=True, width="stretch")
+    st.caption(f"Windows use up to {result.train_count} labeled sessions. The price logit uses the "
+               "original six features. Repeat predicts the last move and scores probabilities from "
+               "smoothed earlier frequencies after that move. Drift scales the recent mean return "
+               "by volatility. Each forecast uses up to 720 training rows.")
+
+
+def history_panel(scores, automatic, dataset, provider, horizon):
+    st.caption("Historical reconstructions use currently available inputs. "
+               "The laptop ledger separately preserves first-issued forecasts.")
+    table = pd.DataFrame({
+        "Forecast date": scores.forecast_date.dt.date,
+        "Outcome date": scores.outcome_date.dt.date,
+        "Call": scores.call, "Higher": scores.probability.map("{:.1%}".format),
+        "Flat": scores.flat_probability.map("{:.1%}".format),
+        "Lower": scores.down_probability.map("{:.1%}".format),
+        "Actual move": scores.forward_return.map("{:+.3%}".format),
+        "Most likely": scores.forecast_class.map({-1: "Lower", 0: "Flat", 1: "Higher"}),
+        "Class result": np.where(scores.correct, "Correct", "Miss"),
+        "Decision reason": scores.reason,
+    })
+    if automatic:
+        table.insert(2, "Selected", scores.selected_model)
+        table.insert(3, "Reliability", scores.confidence.map("{:.1%}".format))
+    st.dataframe(table.iloc[::-1], hide_index=True, width="stretch", height=263)
+    export = scores.assign(market=dataset, provider=provider, horizon=horizon)
+    st.download_button("Download test results", export.to_csv(index=False),
+                       f"{dataset}_{horizon}_sessions.csv", "text/csv", on_click="ignore")
+
+
+def audit_panel(result, bars, horizon, dataset, provider, quality, notes, automatic):
+    with st.expander("Data checks, revisions and cross-market inputs"):
+        st.write(quality.summary)
+        st.caption("Inputs available at the latest observation · " +
+                   (", ".join(result.context_used) or "price history only"))
+        for note in notes:
+            st.caption(note)
+        if len(bars) < 1500:
+            st.caption("Shorter history. Early fits may use fewer observations and less calibration history.")
+        if private_mode():
+            try:
+                ledger = record_forecast(dataset, provider, bars, horizon, result,
+                                         channel="auto" if automatic else "dashboard")
+            except (OSError, sqlite3.Error, ValueError):
+                st.warning("Unable to update the private forecast ledger. Check the laptop storage.")
             else:
-                st.caption("The public dashboard stores no private ledger. Use the laptop launcher to "
-                           "track revisions and compare saved forecasts with later prices.")
+                st.caption(ledger.summary)
+                if not ledger.forecasts.empty:
+                    st.dataframe(ledger.forecasts.head(100), hide_index=True, width="stretch")
+                    st.download_button("Download issued forecasts", ledger.forecasts.to_csv(index=False),
+                                       f"{dataset}_issued.csv", "text/csv", on_click="ignore")
+                if not ledger.changes.empty:
+                    st.dataframe(ledger.changes.head(100), hide_index=True, width="stretch")
+        else:
+            st.caption("The public dashboard stores no private ledger. Use the laptop launcher to "
+                       "track revisions and compare saved forecasts with later prices.")
 
 
 def main():
     st.set_page_config(page_title="Astra Market · Forecasts & paper trading", page_icon="📈", layout="wide")
     st.html(Path(__file__).with_name("style.css"))
     masthead()
-    pages = ["Forecasts", "Model lab", "Paper replay"]
+    pages = ["Forecasts", "Timeframes", "Model lab", "Paper replay", "Reports", "Customers"]
     if private_mode():
         pages.insert(0, "Paper account")
     page = st.segmented_control("Workspace", pages, default=pages[0], required=True,
@@ -243,19 +315,26 @@ def main():
     if page == "Paper account":
         account_view()
     elif page == "Paper replay":
-        replay_view(load_market, forecast_market)
-    elif page == "Model lab":
-        forecast_view(lab=True)
+        replay_view(load_market, forecast_market, select_market)
+    elif page in ("Customers", "Reports"):
+        from reports import reports_view
+        if page == "Customers":
+            from customer_view import customer_panel
+            customer_panel(private_mode(), lambda pro: reports_view(
+                load_market, forecast_market, select_market, membership=pro))
+        else:
+            reports_view(load_market, forecast_market, select_market, owner=private_mode())
     else:
-        forecast_view()
+        forecast_view(page)
     st.caption("For research only. All trades and balances are simulated. "
                "Astra Market cannot place real orders or access a wallet.")
 
 
-def forecast_view(lab=False):
+def forecast_view(page="Forecasts"):
+    lab = page == "Model lab"
     with st.container(border=True, key="controls"):
         a, b, c, d = st.columns([1.2, 1.45, 1.12, .8], vertical_alignment="bottom")
-        sources = list(MARKETS) if lab else [*MARKETS, "Upload CSV", "Offline demo"]
+        sources = list(MARKETS) if page != "Forecasts" else [*MARKETS, "Upload CSV", "Offline demo"]
         source = a.selectbox("Price source", sources)
         crypto = source == "Crypto markets"
         online = source in MARKETS
@@ -273,8 +352,17 @@ def forecast_view(lab=False):
     try:
         bars, provider, title, pair = get_data(source, symbol, refresh)
         dataset = symbol if online else ("demo" if demo else "upload")
+        strategy = CLASSIC
+        if online and page == "Forecasts":
+            if len(bars) >= 21 + horizon + 2*minimum_rows(horizon):
+                strategy = st.radio("Forecast strategy", [CLASSIC, AUTO], horizontal=True,
+                                    help="Auto select chooses a model for current conditions. "
+                                         "Astra uses the original daily blend.")
+            else:
+                st.caption("Showing Astra. Auto select needs more price history.")
         with st.spinner("Checking earlier forecasts and fitting each session…"):
-            result, quality, notes = forecast_market(bars, dataset, horizon)
+            model = select_market if strategy == AUTO else forecast_market
+            result, quality, notes = model(bars, dataset, horizon)
     except MarketDataError as exc:
         st.warning(f"Cannot verify the latest {symbol} price. {exc}")
         st.info("Choose Offline demo under Price source to explore the app with simulated prices.")
@@ -292,6 +380,17 @@ def forecast_view(lab=False):
         from lab_view import lab_panel
         lab_panel(bars, result, dataset, horizon, pipeline.market_kind(dataset), provider, quality.stale)
         return
+    if page == "Timeframes":
+        from intraday_view import timeframe_panel
+        timeframe_panel(bars, dataset, pipeline.market_kind(dataset), result, provider, refresh=refresh)
+        return
+    latest = result.latest
+    if strategy == AUTO:
+        dropped = latest.excluded_models or "None"
+        st.markdown(f"**Selected model · {latest.selected_model}**　 {latest.state.replace('-', ' · ')} "
+                    f"　 **Dropped** · {dropped}")
+        st.caption("Experimental strategy. Selection uses earlier outcomes and can underperform Astra. "
+                   "Compare both over the same dates in Reports.")
     left, right = st.columns([1.65, 1], gap="medium")
     with left, st.container(border=True, key="prices", gap="small"):
         price_heading(bars, title, pair, provider, crypto, reference)
@@ -308,6 +407,9 @@ def forecast_view(lab=False):
         price_chart(bars, len(bars) if period == "All" else int(period), view == "Candles", crypto, reference)
     with right:
         forecast_panel(result, horizon, bars, crypto, demo, reference)
+    st.caption(f"Estimated reliability of the most likely outcome · {latest.confidence:.1%} from "
+               f"{int(latest.confidence_n)} comparable earlier forecasts. Sparse samples are pulled "
+               "toward 50%. This score does not measure the chance of a profitable trade.")
     show_results(result, bars, horizon, dataset, provider, quality, notes)
 
 
