@@ -11,7 +11,7 @@ from threading import Event
 
 import pandas as pd
 
-from forecast import run_forecast
+from forecast import reliability_text, run_forecast
 from automatic import AUTO, CLASSIC, automatic_forecast
 from history_audit import audit_history, record_forecast
 from pipeline import context_for
@@ -121,8 +121,10 @@ def _signal(state, today, path):
         except Exception as exc:
             logging.exception("Auto selection unavailable")
             raise MarketDataError("Automatic model unavailable.") from exc
-    reason = (f"{result.latest.selected_model} · {result.latest.confidence:.1%} reliability · "
-              if selection else "") + result.reason
+    reason = result.reason
+    if selection:
+        confidence = reliability_text(result.latest.confidence, result.latest.confidence_n)
+        reason = f"{result.latest.selected_model} · Reliability {confidence} · {reason}"
     if not result.context_used:
         reason += " · Price features only"
     try:

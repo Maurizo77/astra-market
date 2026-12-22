@@ -10,11 +10,11 @@ import pandas as pd
 import streamlit as st
 
 import pipeline
-from automatic import AUTO, CLASSIC, automatic_forecast, classic_confidence
+from automatic import AUTO, CLASSIC, automatic_forecast
 from model_lab import minimum_rows
 from evaluation import evaluate
 from history_audit import audit_history, record_forecast
-from forecast import HORIZONS, EXPERTS, run_forecast
+from forecast import HORIZONS, EXPERTS, MIN_RELIABILITY, reliability_text, run_forecast
 from market_data import SYMBOLS, MarketDataError, fetch_daily, parse_csv
 from markets import FOREX, METALS, REFERENCES, load_reference
 from paper_view import account_view, private_mode, replay_view
@@ -105,10 +105,6 @@ def forecast_market(bars, dataset, horizon):
         quality = audit_history(bars, kind == "crypto")
         context, notes = pipeline.context_for(dataset)
         result = cached_forecast(bars, horizon, context, kind)
-    confidence, count = classic_confidence(result, horizon)
-    latest = result.latest.copy()
-    latest["confidence"], latest["confidence_n"] = confidence, count
-    result = replace(result, latest=latest)
     if quality and quality.stale:
         result = replace(result, call="Abstain", reason="Feed delay · wait for an updated price")
     return result, quality, notes
@@ -266,9 +262,11 @@ def history_panel(scores, automatic, dataset, provider, horizon):
         "Class result": np.where(scores.correct, "Correct", "Miss"),
         "Decision reason": scores.reason,
     })
+    table.insert(2, "Reliability", [reliability_text(p, n)
+                                    for p, n in zip(scores.confidence, scores.confidence_n, strict=True)])
+    table.insert(3, "Similar forecasts", scores.confidence_n)
     if automatic:
         table.insert(2, "Selected", scores.selected_model)
-        table.insert(3, "Reliability", scores.confidence.map("{:.1%}".format))
     st.dataframe(table.iloc[::-1], hide_index=True, width="stretch", height=263)
     export = scores.assign(market=dataset, provider=provider, horizon=horizon)
     st.download_button("Download test results", export.to_csv(index=False),
@@ -407,9 +405,10 @@ def forecast_view(page="Forecasts"):
         price_chart(bars, len(bars) if period == "All" else int(period), view == "Candles", crypto, reference)
     with right:
         forecast_panel(result, horizon, bars, crypto, demo, reference)
-    st.caption(f"Estimated reliability of the most likely outcome · {latest.confidence:.1%} from "
-               f"{int(latest.confidence_n)} comparable earlier forecasts. Sparse samples are pulled "
-               "toward 50%. This score does not measure the chance of a profitable trade.")
+    confidence = reliability_text(latest.confidence, latest.confidence_n)
+    st.caption(f"Reliability of the most likely outcome · {confidence} · "
+               f"{int(latest.confidence_n)} comparable earlier forecasts. A score requires at least "
+               f"{MIN_RELIABILITY} examples. It measures forecast accuracy. A correct call can still lose money.")
     show_results(result, bars, horizon, dataset, provider, quality, notes)
 
 

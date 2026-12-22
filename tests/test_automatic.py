@@ -7,9 +7,9 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 
-from automatic import automatic_forecast, classic_confidence, select_from_candidates
+from automatic import automatic_forecast, select_from_candidates
 from evaluation import evaluate
-from forecast import run_forecast
+from forecast import reliability_text, run_forecast
 from model_lab import EVALUATION, PROBS
 
 
@@ -90,6 +90,11 @@ class AutomaticTests(unittest.TestCase):
                 & ((sample[PROBS].max(axis=1) >= .55) == strong))
         n = mask.sum()
         hit = (sample.loc[mask, "actual"] == direction).sum()
-        confidence, cases = classic_confidence(self.base, 7)
+        confidence, cases = row.confidence, row.confidence_n
         self.assertEqual(cases, n)
         self.assertAlmostEqual(confidence, (hit + 35) / (n + 70))
+
+    def test_prior_only_and_very_small_samples_stay_unscored_on_screen(self):
+        self.assertEqual(reliability_text(.5, 0), "Insufficient history")
+        self.assertEqual(reliability_text(.69, 9), "Insufficient history")
+        self.assertEqual(reliability_text(.58, 10), "58.0%")

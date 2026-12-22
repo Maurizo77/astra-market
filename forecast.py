@@ -11,6 +11,7 @@ HORIZONS = (1, 3, 7)
 WINDOWS = (180, 365, 720)
 WARMUP = 21
 MEMORY = 90
+MIN_RELIABILITY = 10
 # Both the original directional logit and the context models enter the pool.
 EXPERTS = ("Price logit", "180 sessions", "365 sessions", "720 sessions", "Repeat", "Drift")
 CLASSES = ("Lower", "Flat", "Higher")
@@ -155,6 +156,27 @@ def _losses(probs, labels):
     return -np.log(np.take_along_axis(probs, (labels+1)[:, None, None], axis=2)[:, :, 0].clip(1e-9))
 
 
+def reliability(hits, support, horizon):
+    """Neutral Beta(5,5) prior, discounting overlapping multi-session outcomes."""
+    return (hits + 5 * horizon) / (support + 10 * horizon)
+
+
+def reliability_text(score, count):
+    if count < MIN_RELIABILITY:
+        return "Insufficient history"
+    return f"{score:.1%}"
+
+
+def _classic_reliability(probs, regime, labels, horizon):
+    """Count prior hits in the matching class, volatility and probability band."""
+    direction = probs.argmax(1)
+    group = 6 * regime + 2 * direction + (probs.max(1) >= .55)
+    end = np.maximum(0, np.arange(len(labels)) - horizon - EMBARGO + 1)
+    stats = np.column_stack([np.ones(len(labels)), direction - 1 == labels])
+    counts, hits = _regime_totals(stats, group, end, MEMORY).astype(int).T
+    return reliability(hits, counts, horizon), counts
+
+
 def _baselines(close, x, labels, origins, cutoff, h):
     # The hard Repeat call is sign(r_t). Probability scores use a smoothed,
     # empirical three-way distribution conditional on that sign.
@@ -235,6 +257,7 @@ def run_forecast(bars: pd.DataFrame, horizon: int = 1, context=None, kind="custo
     calls = np.where(reason == "Confidence and regime checks passed",
                      np.where(probs[:, 2] > probs[:, 0], "Higher", "Lower"), "Abstain")
     dates = x.index[origins]
+    confidence, support = _classic_reliability(probs, regime, labels[origins], h)
     out = pd.DataFrame({
         "probability": probs[:, 2], "flat_probability": probs[:, 1], "down_probability": probs[:, 0],
         "raw_up": raw[:, 2], "prior_up": prior[:, 2],
@@ -242,6 +265,7 @@ def run_forecast(bars: pd.DataFrame, horizon: int = 1, context=None, kind="custo
         "drift_probability": drift[:, 2], "drift_flat": drift[:, 1], "drift_down": drift[:, 0],
         "call": calls, "reason": reason, "regime": np.where(regime, "High", "Normal"),
         "regime_n": sample.astype(int), "log_loss_edge": edge,
+        "confidence": confidence, "confidence_n": support,
     }, index=dates)
     for i, name in enumerate(EXPERTS):
         out["weight_"+name] = weights[:, i]

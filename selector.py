@@ -8,18 +8,12 @@ thresholds are research settings. The selector never places orders.
 import numpy as np
 import pandas as pd
 
-from forecast import HORIZONS, MEMORY, _losses
+from forecast import HORIZONS, MEMORY, MIN_RELIABILITY, _losses, reliability
 from model_lab import LOOKBACK
 
 
 MIN_MATCH = 12
 DROP_MARGIN = .02
-MIN_RELIABILITY = 10
-
-
-def reliability(hits, support, horizon):
-    """Neutral Beta(5,5) prior, discounting overlapping multi-session outcomes."""
-    return (hits + 5 * horizon) / (support + 10 * horizon)
 
 
 def _history(stop, width):

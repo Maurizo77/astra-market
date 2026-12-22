@@ -5,10 +5,10 @@ from threading import Lock
 import numpy as np
 import pandas as pd
 
-from forecast import HORIZONS, MEMORY, _validated_close
+from forecast import HORIZONS, _validated_close
 from lab_models import LIGHT, BOOSTERS, fit_candidates
 from model_lab import EVALUATION, prepare_panel, minimum_rows
-from selector import reliability, select_forecasts
+from selector import select_forecasts
 
 
 AUTO = "Auto select"
@@ -84,17 +84,3 @@ def automatic_forecast(bars, horizon, kind, base, *, stale=False):
     if set(candidates) != set(CHALLENGERS):
         raise RuntimeError("Automatic selection requires the full model set.")
     return _select(bars, horizon, kind, base, candidates, stale)
-
-
-def classic_confidence(base, horizon):
-    """Estimate reliability on comparable resolved classes, including abstentions."""
-    past = base.predictions
-    row = base.latest
-    direction = np.argmax([base.down_probability, base.flat_probability, base.probability])-1
-    sample = past[past.outcome_date < row.name].tail(MEMORY)
-    strong = max(base.probability, base.flat_probability, base.down_probability) >= .55
-    bands = sample[["probability", "flat_probability", "down_probability"]].max(axis=1) >= .55
-    same = sample[(sample.forecast_class == direction) & (sample.regime == row.regime) & (bands == strong)]
-    n = len(same)
-    confidence = reliability(int((same.actual == direction).sum()), n, horizon)
-    return confidence, n
