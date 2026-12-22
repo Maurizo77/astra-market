@@ -11,12 +11,25 @@ A Streamlit research app for estimating the chance that a price or reference rat
 | Page | What you can do |
 | --- | --- |
 | Forecasts | Choose **Astra** or **Auto select** on a supported market with enough daily history. Check the direction, reliability, sample count and reason for any **No trade** decision. Under **How it works**, see which models are selected, available or dropped. |
+| Direction test | Review all 63 market and horizon comparisons, run a fresh test and compare the probability models against simple rules. On the private laptop, save estimates before the outcomes arrive. |
 | Timeframes | Compare completed 1-minute, 5-minute, 15-minute, hourly and daily crypto bars. Each intraday row needs 60 consecutive active candles from one exchange. A missing interval blocks combined trend agreement. Forex and metals have daily reference data only. Intraday trends are descriptive and cannot trigger trades. |
 | Model lab | Compare individual forecasts, sentiment and ensemble methods on the same 180 dates. |
 | Paper replay | Test either strategy on 30, 90 or 180 days of crypto history using simulated fills and costs. |
 | Reports | Compare strategies over matching forecast dates. Laptop owners can review the first forecasts actually saved and see which ones have resolved. |
 | Customers | Sign in, create an account or request 30 days of Pro reports. See the [customer and owner guide](CUSTOMER.md). There is no charge or automatic renewal. |
 | Paper account | On the laptop, use **Paper strategy** to choose the model for the virtual BTC account. Switching preserves your position, cash, risk limits and pause setting. No other page changes the worker's strategy. |
+
+### Direction test
+
+The exploratory challenger fits a symmetric, regularized logistic regression at each origin. Its inputs are three consecutive volatility-scaled returns, the last sign and the normalized five-session move. It pools mirror-image cases to learn persistence and reversal with less one-sided bias. Only outcomes ending strictly before the origin enter its 720-session training window. The flat probability uses smoothed counts. The blend gives this component 70%, the conditional probabilities from Repeat 20% and Astra 10%. The weights are the same across markets and horizons. No confidence gate removes observations.
+
+**Run comparison** includes every resolved direction, catches of rises and falls, delayed moves, probability scores and changes from Repeat. Majority uses up to 180 settled observations. A delay shifts both prices forward one observation and tests a different target. The crypto stress test uses non-overlapping trades within each of the equally funded start days. Every Higher prediction buys at the next close and exits after the stated horizon, with fees and slippage on both fills. This deliberately simple test is separate from the virtual account.
+
+**Save and check forecasts** is opt-in on the laptop. It adds the first current forecast and checks older entries for the same market, provider and horizon in the private file `local/direction.sqlite3`. Run it again when new prices arrive. Backtests never enter this journal. Revised origins, gaps and same-day reference publication uncertainty are excluded from verified scores. An unresolved entry stays pending if the provider changes. The public page has no journal access.
+
+The frozen **Direction test** covers two 365-origin blocks per market and horizon. The earlier block uses the first 1,120 prices and the recent one uses all 1,500, leaving a gap between scored windows. The 14-calendar-day Bartlett interval aggregates paired differences by forecast date to account for shared shocks and overlap. These exploratory screens were designed after reviewing historical data. The interval is approximate and does not correct for market selection. The 35% recall floor is a diagnostic guard against one-sided forecasts. A Retest label is a research priority only. The strongest initial result failed to replicate across both BTC exchanges. No trading strategy changed.
+
+To repeat the study with your own frozen inputs, run `python direction_study.py PRICES OUTPUT --ecb ECB`. PRICES needs a dated `SYMBOL.csv` for every supported market with 1,500 completed rows, a close column and ascending dates in the first column. Include the lagged, availability-aligned `context.csv` used in that study. The optional ECB directory needs the ten supported non-NGN pairs, constructed as quote divided by base from [daily ECB rates](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html). The two feeds are refit on common dates. [Blended reference rates](https://frankfurter.dev/methodology/) can be revised and incorporate earlier observations. Results using a later data vintage can differ. The bundled snapshot holds aggregate scores only. Running a fresh test never overwrites it.
 
 ### Reading the forecast
 

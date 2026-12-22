@@ -338,13 +338,16 @@ def main():
     st.set_page_config(page_title="Astra Market · Forecasts & paper trading", page_icon="📈", layout="wide")
     st.html(Path(__file__).with_name("style.css"))
     masthead()
-    pages = ["Forecasts", "Timeframes", "Model lab", "Paper replay", "Reports", "Customers"]
+    pages = ["Forecasts", "Direction test", "Timeframes", "Model lab", "Paper replay", "Reports", "Customers"]
     if private_mode():
         pages.insert(0, "Paper account")
     page = st.segmented_control("Workspace", pages, default=pages[0], required=True,
                                 key="page", label_visibility="collapsed")
     if page == "Paper account":
         account_view()
+    elif page == "Direction test":
+        from direction_view import direction_panel
+        direction_panel(load_market, forecast_market, private_mode())
     elif page == "Paper replay":
         replay_view(load_market, forecast_market, select_market)
     elif page in ("Customers", "Reports"):
