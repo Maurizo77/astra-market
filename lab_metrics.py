@@ -10,6 +10,53 @@ _CONTROLS = ("Astra", "Repeat", "Drift")
 _PROBS = ["down_probability", "flat_probability", "probability"]
 _CALLS = {"Higher": 1, "Lower": -1, "Abstain": 0}
 _FIELDS = {"actual", "outcome_date", "forecast_class", "call", *_PROBS}
+_DRAWS = 1_999
+NOTIONAL_USD = 1_000.
+
+
+def _paired_calls(side, repeat, actual, horizon):
+    """Accuracy difference on the same calls, keeping abstentions in time.
+
+    Resample consecutive *sessions* together, never independent hits or the
+    compressed call sequence. Both members of a pair share the same draw.
+    The circular moving blocks give each session equal sampling probability.
+    This is exploratory inference for this model, without selection correction.
+    """
+    use = side != 0
+    difference = ((side == actual).astype(int) - (repeat == actual).astype(int)) * use
+    count = int(use.sum())
+    differing = np.flatnonzero(difference)
+    block = max(7, 2*horizon)
+    delta = float(difference.sum() / count) if count else None
+    result = dict(call_delta=delta, call_differences=len(differing), call_block=block,
+                  call_ci_low=None, call_ci_high=None, p_call_repeat=None, call_test_note="")
+    if count < 30:
+        result["call_test_note"] = "Fewer than 30 calls"
+    elif len(differing) < 10:
+        result["call_test_note"] = "Fewer than 10 calls with different hit outcomes"
+    elif len(np.unique(differing // block)) < 5:
+        result["call_test_note"] = "Different hit outcomes in fewer than five time blocks"
+    else:
+        # Rolling sums avoid materializing every resampled forecast. Truncate
+        # the final block to preserve the original number of market sessions.
+        n = len(use)
+        lengths = np.minimum(block, n - np.arange(0, n, block))
+        starts = np.random.default_rng(41).integers(n, size=(_DRAWS, len(lengths)))
+        values = np.column_stack((difference, use))
+        circular = np.concatenate((values, values[:block-1]))
+        prefix = np.vstack((np.zeros(2, dtype=int), circular.cumsum(axis=0)))
+        sums, calls = (prefix[starts+lengths] - prefix[starts]).sum(axis=1).T
+        valid = calls > 0
+        draws = sums[valid] / calls[valid]
+        if len(draws) < .95 * _DRAWS or np.ptp(draws) < 1e-12:
+            result["call_test_note"] = "Too few usable draws or no variation"
+        else:
+            lo, hi = np.quantile(draws, [.025, .975])
+            # Center on the observed gap for the null of equal accuracy.
+            extreme = np.count_nonzero(np.abs(draws - delta) >= abs(delta) - 1e-12)
+            result.update(call_ci_low=float(lo), call_ci_high=float(hi),
+                          p_call_repeat=(extreme + 1) / (len(draws) + 1))
+    return result
 
 
 def summarize(bars: pd.DataFrame, horizon: int, crypto: bool,
@@ -40,6 +87,7 @@ def summarize(bars: pd.DataFrame, horizon: int, crypto: bool,
             raise ValueError("Prices must be finite and positive.")
     actual = np.sign(close[origins + horizon] - close[origins]).astype(int)
     repeat = np.sign(close[origins] - close[origins - 1]).astype(int)
+    missing_exit = origins + horizon + int(opens is None) >= len(close)
     target = np.eye(3)[actual + 1]
     n = len(actual)
     rows, losses = [], {}
@@ -63,14 +111,20 @@ def summarize(bars: pd.DataFrame, horizon: int, crypto: bool,
         count = int(use.sum())
         losses[name] = -np.log(p[np.arange(n), actual + 1].clip(min=1e-9))
         trades, hit, net, sharpe = _costs(side, origins, close, opens, horizon, 365 if crypto else 252)
+        # Match evaluation._calibration without fitting an unused calibration slope.
+        bins = np.minimum((10*p[:, 2]).astype(int), 9)
+        ece = np.abs(np.bincount(bins, weights=p[:, 2] - (actual == 1))).sum() / n
         rows.append({
             "model": name, "n": n, "accuracy": float((direction == actual).mean()),
             "brier": float(np.square(p - target).sum(axis=1).mean()),
-            "log_loss": float(losses[name].mean()),
+            "log_loss": float(losses[name].mean()), "ece": float(ece),
             "coverage": count / n, "calls": count,
             "call_accuracy": float((side[use] == actual[use]).mean()) if count else None,
             "repeat_on_calls": float((repeat[use] == actual[use]).mean()) if count else None,
+            **_paired_calls(side, repeat, actual, horizon),
             "trades": trades, "wins": round(hit * trades) if trades else 0,
+            "excluded_calls": count - trades, "unresolved_calls": int((missing_exit & use).sum()),
+            "net_pnl_usd": NOTIONAL_USD * trades * net if trades else 0.,
             "net_hit_rate": hit, "mean_net_return": net, "sharpe": sharpe,
         })
 

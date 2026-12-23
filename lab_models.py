@@ -1,5 +1,6 @@
 """Experimental forecasters. All train/test boundaries are dates, never random splits."""
 from time import perf_counter
+from functools import lru_cache
 
 import numpy as np
 import pandas as pd
@@ -17,13 +18,14 @@ SENTIMENT = "EMA + sentiment"
 INPUTS = ("return_1", "return_3", "return_7", "lag_1", "last_sign", "streak",
           "persistence", "trend", "reversion", "vol_ratio", "weekday_sin", "weekday_cos")
 WINDOW = 720
+L2_LSTM = "LSTM + L2"
 
 
 def _binary(name, x, y, test):
     if y.min() == y.max() or not np.any(x):
         return np.full(len(test), (y.sum() + .5) / (len(y) + 1))
-    if name == "LSTM":
-        return predict_lstm(x, y, test)
+    if name in ("LSTM", L2_LSTM):
+        return predict_lstm(x, y, test, l2=.001 if name == L2_LSTM else 0.)
     if name in ("Price control", "EMA", SENTIMENT):
         model = LogisticRegression(C=1/60, max_iter=150)
     elif name == "Random Forest":
@@ -62,7 +64,26 @@ def _standardize(train, test):
     return (centered / scale).clip(-6, 6), np.nan_to_num((test - avg) / scale).clip(-6, 6)
 
 
-def fit_candidates(bars, horizon, dates, models=LIGHT, sentiment=None):
+@lru_cache(maxsize=96)
+def _cached_fold(name, width, train, labels, test):
+    """Cache one public-data fit by exact train, test and outcome bytes."""
+    x = np.frombuffer(train, dtype=np.float64).reshape(-1, width)
+    y = np.frombuffer(labels, dtype=np.int64)
+    t = np.frombuffer(test, dtype=np.float64).reshape(-1, width)
+    return _binary(name, x, y, t)
+
+
+def sentiment_mask(index, dates, horizon, sentiment):
+    """Eligible at the forecast date and supported before its monthly fit."""
+    positions = index.get_indexer(dates)
+    months = index.to_period("M")
+    end = (months.searchsorted(months[positions]) - horizon).clip(min=0)
+    present = sentiment.reindex(index).notna().to_numpy()
+    count = np.r_[0, present.cumsum()]
+    return present[positions] & ((count[end] - count[(end-WINDOW).clip(min=0)]) >= 60)
+
+
+def fit_candidates(bars, horizon, dates, models=LIGHT, sentiment=None, *, cache=False):
     """Fit at the start of each month and score each date using observations through it.
 
     Binary inputs include flat dates to preserve LSTM sequences. Split P(not up)
@@ -70,7 +91,7 @@ def fit_candidates(bars, horizon, dates, models=LIGHT, sentiment=None):
     """
     close = _validated_close(bars)
     if (isinstance(horizon, bool) or not isinstance(horizon, (int, np.integer))
-            or horizon not in HORIZONS or not models or not set(models) <= set(LIGHT + BOOSTERS)):
+            or horizon not in HORIZONS or not models or not set(models) <= set(LIGHT + BOOSTERS + (L2_LSTM,))):
         raise ValueError("Choose supported models and a 1, 3 or 7 session horizon.")
     x = features(close).loc[:, INPUTS].copy()
     trend = trend_features(close)
@@ -88,8 +109,8 @@ def fit_candidates(bars, horizon, dates, models=LIGHT, sentiment=None):
         raise ValueError("Choose distinct, ordered forecast dates within the price history.")
     month = x.index.to_period("M")
     if sentiment is not None:
-        end = month.searchsorted(month[pos[-1]]) - horizon
-        if end >= 60 and x.sentiment.iloc[max(0, end-WINDOW):end].notna().sum() >= 60:
+        eligible = sentiment_mask(x.index, dates, horizon, sentiment)
+        if eligible.any():
             models = (*models, SENTIMENT)
     predictions = {name: np.zeros((len(pos), 3)) for name in models}
     seconds = dict.fromkeys(models, 0.)
@@ -108,7 +129,19 @@ def fit_candidates(bars, horizon, dates, models=LIGHT, sentiment=None):
         for name in models:
             width = {SENTIMENT: len(INPUTS)+3, "Price control": len(INPUTS)}.get(name, len(INPUTS)+2)
             t = perf_counter()
-            p = _binary(name, train[:, :width], up, test[:, :width])[pos[rows]-end]
+            def fit(label, size):
+                xt, xv = train[:, :size], test[:, :size]
+                if cache:
+                    return _cached_fold(label, size, xt.tobytes(), up.astype(np.int64).tobytes(), xv.tobytes())
+                return _binary(label, xt, up, xv)
+            if name == SENTIMENT and not eligible[rows].all():
+                # Missing or unsupported sentiment uses the paired control.
+                p = fit("EMA", len(INPUTS)+2)[pos[rows]-end].copy()
+                ready = eligible[rows]
+                if ready.any():
+                    p[ready] = fit(name, width)[pos[rows[ready]]-end]
+            else:
+                p = fit(name, width)[pos[rows]-end]
             seconds[name] += perf_counter() - t
             # Some estimators emit float32. Split the remainder in float64 so
             # each row sums to one even for nearly certain forecasts.

@@ -5,9 +5,12 @@ import numpy as np
 import pandas as pd
 from scipy.special import softmax
 
-from forecast import _losses, _regime_totals, MEMORY
+from forecast import _losses, _regime_totals, MEMORY, HORIZONS, WARMUP
+from lab_context import context_candidates
 from lab_metrics import summarize
-from lab_models import LIGHT, SENTIMENT, fit_candidates, trend_features
+from lab_models import LIGHT, SENTIMENT, L2_LSTM, fit_candidates, sentiment_mask, trend_features
+from lab_stack import STACKED, stack_forecasts
+from lab_audit import audit_panel
 
 PROBS = ["down_probability", "flat_probability", "probability"]
 EVALUATION = 180
@@ -25,6 +28,9 @@ class Comparison:
     weights: pd.Series
     first: pd.Timestamp
     last: pd.Timestamp
+    regime_weights: pd.Series
+    audit: pd.DataFrame
+    weight_history: pd.DataFrame
 
 
 def _mix(members, truth, stop, states, horizon):
@@ -54,10 +60,20 @@ def minimum_rows(horizon):
 def prepare_panel(bars, horizon, forecast, candidates):
     """Build identical dated inputs for selection, the model lab and replay."""
     past = forecast.predictions
+    if (isinstance(horizon, bool) or not isinstance(horizon, (int, np.integer))
+            or horizon not in HORIZONS):
+        raise ValueError("Choose 1, 3 or 7 sessions.")
     if len(past) < minimum_rows(horizon):
         raise ValueError("The comparison needs a longer history. Try 800 or more sessions.")
     dates = past.index.append(pd.DatetimeIndex([forecast.latest.name]))
     outcomes = pd.DatetimeIndex(past.outcome_date)
+    if (not bars.index.is_unique or not bars.index.is_monotonic_increasing
+            or not past.index.equals(bars.index[-len(past)-horizon:-horizon])
+            or not outcomes.equals(bars.index[-len(past):])
+            or not np.array_equal(past.actual, np.sign(bars.close.diff(horizon).iloc[-len(past):]))):
+        raise ValueError("Forecast rows must have correctly dated, resolved outcomes.")
+    if set(candidates).intersection(("Astra","Repeat","Drift",EQUAL,ADAPTIVE,REGIME,STACKED)):
+        raise ValueError("A candidate cannot overwrite an existing model.")
     stop = outcomes.searchsorted(dates, side="left")
     truth = np.append(past.actual.to_numpy(dtype=int), 0)
     history = pd.concat([past, forecast.latest.to_frame().T])
@@ -77,13 +93,19 @@ def prepare_panel(bars, horizon, forecast, candidates):
     return history, probs, pool, truth, stop, states, vol, blocked
 
 
-def compare(bars, horizon, kind, forecast, candidates, seconds=None):
+def compare(bars, horizon, kind, forecast, candidates, seconds=None, *, context=None, sentiment=None):
     """Score the final 180 resolved forecasts after warming up weights and decision gates."""
     past = forecast.predictions
     history, probs, pool, truth, stop, states, vol, blocked = prepare_panel(
         bars, horizon, forecast, candidates)
     dates = history.index
-    blends, weights = _mix(pool, truth, stop, states, horizon)
+    # Use the regularized sequence in the stack. Retain the original as a
+    # separate control instead of giving one model family two nearly equal votes.
+    if L2_LSTM in pool:
+        pool.pop("LSTM", None)
+    stack, fitted = stack_forecasts(pool, truth, dates, past.outcome_date)
+    blends, regime_weights = _mix(pool, truth, stop, states, horizon)
+    probs[STACKED] = stack
     probs.update(blends)
     losses = _losses(np.stack(list(probs.values()), axis=1), truth)
     totals = _regime_totals(np.column_stack([np.ones(len(truth)), losses]), vol, stop, MEMORY)
@@ -112,13 +134,23 @@ def compare(bars, horizon, kind, forecast, candidates, seconds=None):
     metrics = summarize(bars, horizon, kind == "crypto", scored)
     for row in metrics:
         row["fit_seconds"] = (seconds or {}).get(row["model"])
-    return Comparison(metrics, pd.DataFrame(latest), weights, frame.index[0], past.outcome_date.iloc[-1])
+    available = None
+    if sentiment is not None and SENTIMENT in scored:
+        available = sentiment_mask(bars.index[WARMUP:], dates, horizon, sentiment)[cut]
+    audit = audit_panel(bars, horizon, past.tail(EVALUATION), scored, context, available, margin)
+    fitted = fitted.tail(EVALUATION + 1)
+    return Comparison(metrics, pd.DataFrame(latest), fitted.iloc[-1], frame.index[0],
+                      past.outcome_date.iloc[-1], regime_weights, audit, fitted)
 
 
-def run_lab(bars, horizon, kind, forecast, models=LIGHT, sentiment=None):
+def run_lab(bars, horizon, kind, forecast, models=LIGHT, sentiment=None, *, context=None):
     """The experiment never calls a market provider or changes the primary forecast."""
     if len(forecast.predictions) < minimum_rows(horizon):
         raise ValueError("The comparison needs a longer history. Try 800 or more sessions.")
     dates = forecast.predictions.index.append(bars.index[-1:])
+    if "LSTM" in models and L2_LSTM not in models:
+        models = (*models, L2_LSTM)
     candidates, seconds = fit_candidates(bars, horizon, dates, models, sentiment)
-    return compare(bars, horizon, kind, forecast, candidates, seconds)
+    candidates.update(context_candidates(bars, horizon, dates, context, cache=False))
+    return compare(bars, horizon, kind, forecast, candidates, seconds, context=context,
+                   sentiment=sentiment)

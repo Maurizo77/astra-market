@@ -62,7 +62,7 @@ def _pass(x, weights, output, labels=None):
     return gradient, readout.T @ error
 
 
-def predict_lstm(train_x, train_y, test_x):
+def predict_lstm(train_x, train_y, test_x, *, l2=0.):
     """Return P(up) for each test row using consecutive, train-scaled features.
 
     The caller must fit preprocessing using training rows only. Include the
@@ -95,6 +95,9 @@ def predict_lstm(train_x, train_y, test_x):
         rows = rng.integers(len(targets), size=_BATCH)
         gradients = _pass(windows[rows], weights, output, targets[rows])
         for param, (m, v), grad in zip(params, moments, gradients, strict=True):
+            # The last row is the bias. Only shrink fitted non-bias weights.
+            if l2:
+                grad[:-1] += l2 * param[:-1]
             m[:] = .9 * m + .1 * grad
             v[:] = .999 * v + .001 * grad**2
             rate = .02 * np.sqrt(1 - .999**iteration) / (1 - .9**iteration)

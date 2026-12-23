@@ -9,7 +9,7 @@ import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 from lab_models import BOOSTERS, LIGHT, SENTIMENT
-from model_lab import REGIME
+from model_lab import REGIME, STACKED
 
 
 class LabDashboardTests(unittest.TestCase):
@@ -39,7 +39,11 @@ class LabDashboardTests(unittest.TestCase):
         self.assertFalse(app.error)
         self.assertEqual(app.download_button[0].label, "Download comparison")
         models = set(app.dataframe[0].value["Model"])
-        self.assertTrue({*LIGHT, *BOOSTERS, SENTIMENT, REGIME}.issubset(models))
+        self.assertTrue({*LIGHT, *BOOSTERS, SENTIMENT, REGIME, STACKED}.issubset(models))
+        self.assertIn("ECE", app.dataframe[0].value)
+        self.assertIn("Net P&L (USD)", app.dataframe[1].value)
+        self.assertIn("Two-sided p", app.dataframe[3].value)
+        self.assertEqual(app.download_button[1].label, "Download dated audit")
         self.assertEqual(app.dataframe[2].value.shape[0], len(models))
         self.assertTrue(any("Alternative.me" in text.value for text in app.caption))
         app.selectbox[2].set_value(7).run()

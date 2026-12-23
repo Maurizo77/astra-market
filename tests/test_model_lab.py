@@ -9,7 +9,9 @@ import pandas as pd
 
 from forecast import WARMUP, run_forecast
 from lab_metrics import summarize
-from lab_models import BOOSTERS, LIGHT, SENTIMENT, fit_candidates, trend_features
+from lab_context import CONTEXT_MODELS
+from lab_models import BOOSTERS, LIGHT, SENTIMENT, L2_LSTM, fit_candidates, trend_features
+from lab_stack import STACKED
 from model_lab import (ADAPTIVE, EQUAL, EVALUATION, HALF_LIFE, LOOKBACK, PROBS,
                        REGIME, run_lab)
 
@@ -89,7 +91,8 @@ class ModelLabTests(unittest.TestCase):
             result = run_lab(bars, h, "custom", forecast)
         scored = metrics.call_args.args[3]
         pd.testing.assert_frame_equal(forecast.predictions, saved)
-        expected = {"Astra", "Repeat", "Drift", *LIGHT, ADAPTIVE, REGIME, EQUAL}
+        expected = {"Astra", "Repeat", "Drift", *LIGHT, ADAPTIVE, REGIME, EQUAL,
+                    STACKED, *CONTEXT_MODELS, L2_LSTM}
         self.assertEqual(set(scored), expected)
         self.assertEqual(result.first, saved.index[-EVALUATION])
         self.assertEqual(result.last, bars.index[-1])
@@ -116,7 +119,7 @@ class ModelLabTests(unittest.TestCase):
         importance = decay * (1. + same.to_numpy())
         importance *= decay.sum() / importance.sum()
         self.assertEqual(set(result.weights.index),
-                         {"Astra", "Repeat", "Drift", "EMA", "Random Forest", "LSTM"})
+                         {"Astra", "Repeat", "Drift", "EMA", "Random Forest", L2_LSTM, *CONTEXT_MODELS})
         log_probabilities = []
         for name in result.weights.index:
             rows = scored[name].loc[eligible]
@@ -124,10 +127,11 @@ class ModelLabTests(unittest.TestCase):
             log_probabilities.append(np.log(p.clip(min=1e-9)))
         scores = np.stack(log_probabilities)
         weights = np.exp(.5 * (scores @ importance) / h)
-        np.testing.assert_allclose(result.weights, weights / weights.sum())
+        np.testing.assert_allclose(result.regime_weights, weights / weights.sum())
         latest = result.latest.set_index("model")[["lower", "flat", "higher"]]
         pool = latest.loc[result.weights.index]
-        np.testing.assert_allclose(latest.loc[REGIME], result.weights @ pool)
+        np.testing.assert_allclose(latest.loc[REGIME], result.regime_weights @ pool)
+        np.testing.assert_allclose(latest.loc[STACKED], result.weights @ pool)
         np.testing.assert_allclose(latest.loc[EQUAL], pool.mean())
         adaptive = np.exp(.5 * (scores @ decay) / h)
         np.testing.assert_allclose(latest.loc[ADAPTIVE], (adaptive / adaptive.sum()) @ pool)
